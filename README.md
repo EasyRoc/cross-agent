@@ -175,6 +175,7 @@ APP_PORT=8000
 | `/api/chat` | POST | 发送消息 / 发起分析，SSE 流式返回 |
 | `/api/chat/decide` | POST | 概览决策（confirm/reject/terminate），SSE 流式返回 |
 | `/api/chat/terminate` | POST | 终止当前分析 |
+| `/api/chat/session/{session_id}` | GET | 查询会话状态（刷新/重启后恢复决策界面，需鉴权） |
 | `/api/register` · `/api/login` | POST | 用户注册 / 登录（返回 JWT） |
 | `/api/me` | GET | 当前用户信息（需鉴权） |
 | `/api/tasks` · `/api/tasks/{id}` | GET | 任务列表 / 详情（需鉴权） |

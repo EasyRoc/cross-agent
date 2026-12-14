@@ -5,6 +5,7 @@ SSE + REST API — 基于 LangGraph 的对话端点
   POST /api/chat            — 发送消息，返回 SSE 流（token/status/overview）
   POST /api/chat/decide     — 用户决策（confirm/reject），返回 SSE 流
   POST /api/chat/terminate  — 终止当前分析
+  GET  /api/chat/session/{session_id} — 查询会话状态（刷新/重启后恢复决策界面）
   GET  /health              — 健康检查
   GET  /download/{filename} — 旧版匿名报告下载
 
@@ -28,6 +29,7 @@ SSE 事件：
   event: error       data: {"content": "..."}
 """
 
+import asyncio
 import json
 from pathlib import Path
 from datetime import datetime
@@ -97,7 +99,7 @@ async def _chat_stream(content: str, session_id: str, token: str):
     # ---------- Token 认证 ----------
     current_user = None
     if token:
-        current_user = get_user_by_token(token)
+        current_user = await asyncio.to_thread(get_user_by_token, token)
         if current_user:
             logger.info("用户已认证: %s (session=%s)", current_user["username"], session_id)
 
@@ -143,7 +145,8 @@ async def _chat_stream(content: str, session_id: str, token: str):
     current_task_id = None
     try:
         manager = TaskManager()
-        current_task_id = manager.create_task(
+        current_task_id = await asyncio.to_thread(
+            manager.create_task,
             user_id=current_user["id"],
             product_name=content[:50],
         )
@@ -156,7 +159,7 @@ async def _chat_stream(content: str, session_id: str, token: str):
         return
 
     # 检查是否已有中断中的图（同一个 session_id 发来第二条消息）
-    graph = get_analysis_graph()
+    graph = await get_analysis_graph()
     config = {"configurable": {"thread_id": session_id}}
     try:
         snapshot = await graph.aget_state(config)
@@ -176,19 +179,19 @@ async def _chat_stream(content: str, session_id: str, token: str):
                 continue
 
             if name == "data_collector":
-                _update_task_progress(current_task_id, "数据采集")
+                await _update_task_progress(current_task_id, "数据采集")
                 yield _sse("status", {
                     "content": f"已采集 {len(upd.get('raw_data', []))} 条商品数据，正在进行多维度分析...",
                 })
 
             elif name == "multi_dim_analyzer":
-                _update_task_progress(current_task_id, "多维度分析")
+                await _update_task_progress(current_task_id, "多维度分析")
                 yield _sse("status", {
                     "content": f"已完成 {len(upd.get('analysis_results', {}))} 个维度分析，正在进行质量审核...",
                 })
 
             elif name == "quality_review":
-                _update_task_progress(current_task_id, "质量审核")
+                await _update_task_progress(current_task_id, "质量审核")
                 review = upd.get("quality_review", {})
                 score = review.get("score", 80)
                 passed = review.get("passed", True)
@@ -200,7 +203,7 @@ async def _chat_stream(content: str, session_id: str, token: str):
                     yield _sse("status", {"content": f"质量审核得分 {score}，尝试改进中..."})
 
             elif name == "overview_generator":
-                _update_task_progress(current_task_id, "生成概览")
+                await _update_task_progress(current_task_id, "生成概览")
                 overview = upd.get("overview", {})
                 if overview:
                     yield _sse("overview", {"data": overview})
@@ -210,7 +213,10 @@ async def _chat_stream(content: str, session_id: str, token: str):
     except Exception as e:
         logger.error("分析流程出错: %s", e, exc_info=True)
         if current_task_id:
-            TaskManager().update_task(current_task_id, status="failed", error_message=str(e))
+            await asyncio.to_thread(
+                TaskManager().update_task,
+                current_task_id, status="failed", error_message=str(e),
+            )
         yield _sse("error", {"content": f"分析过程出错: {str(e)}"})
 
 
@@ -221,7 +227,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
     - reject  → 重新分析 → overview
     - terminate → 结束
     """
-    graph = get_analysis_graph()
+    graph = await get_analysis_graph()
     config = {"configurable": {"thread_id": session_id}}
 
     # 读取 checkpoint 中的会话状态
@@ -236,7 +242,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
         return
 
     # 决策鉴权：仅登录用户且为会话归属人可决策
-    current_user = get_user_by_token(token) if token else None
+    current_user = await asyncio.to_thread(get_user_by_token, token) if token else None
     if not current_user:
         yield _sse("error", {"content": "请先登录后再操作"})
         return
@@ -258,7 +264,10 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
         except Exception:
             pass
         if current_task_id:
-            TaskManager().update_task(current_task_id, status="failed", error_message="用户终止")
+            await asyncio.to_thread(
+                TaskManager().update_task,
+                current_task_id, status="failed", error_message="用户终止",
+            )
         logger.info("用户终止分析 (session=%s)", session_id)
         return
 
@@ -292,9 +301,14 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                     continue
 
                 # 保存文件（save_pdf 失败时返回空字符串，报告仅提供 Markdown）
+                # weasyprint 渲染与文件写入为同步阻塞操作，放入线程池
                 report_gen = get_report_generator()
-                md_path = report_gen.save_markdown(report_content, report_filename)
-                pdf_path = report_gen.save_pdf(report_content, report_filename)
+                md_path = await asyncio.to_thread(
+                    report_gen.save_markdown, report_content, report_filename
+                )
+                pdf_path = await asyncio.to_thread(
+                    report_gen.save_pdf, report_content, report_filename
+                )
 
                 # 认证用户：文件统一移动到用户目录 + 更新任务记录
                 if current_task_id and state_values.get("user_id"):
@@ -306,7 +320,8 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                         pdf_user_path = _move_report_file(pdf_path, user_dir) if pdf_path else None
                     except OSError as e:
                         logger.error("报告文件移动失败: %s", e, exc_info=True)
-                        manager.update_task(
+                        await asyncio.to_thread(
+                            manager.update_task,
                             current_task_id,
                             status="failed",
                             error_message=f"报告文件保存失败: {e}",
@@ -314,7 +329,8 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                         yield _sse("error", {"content": "报告文件保存失败，请稍后在任务列表重试"})
                         continue
 
-                    manager.update_task(
+                    await asyncio.to_thread(
+                        manager.update_task,
                         current_task_id,
                         status="completed",
                         progress='{"step": "completed"}',
@@ -356,7 +372,10 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
     except Exception as e:
         logger.error("决策流程出错: %s", e, exc_info=True)
         if current_task_id:
-            TaskManager().update_task(current_task_id, status="failed", error_message=str(e))
+            await asyncio.to_thread(
+                TaskManager().update_task,
+                current_task_id, status="failed", error_message=str(e),
+            )
         yield _sse("error", {"content": f"处理决策时出错: {str(e)}"})
 
 
@@ -397,11 +416,11 @@ async def decide(request: DecideRequest, raw_request: Request):
 async def terminate(request: DecideRequest, raw_request: Request):
     """终止当前分析（需登录且为会话归属人）。"""
     token = _resolve_token(raw_request)
-    current_user = get_user_by_token(token) if token else None
+    current_user = await asyncio.to_thread(get_user_by_token, token) if token else None
     if not current_user:
         raise HTTPException(status_code=401, detail="请先登录")
 
-    graph = get_analysis_graph()
+    graph = await get_analysis_graph()
     config = {"configurable": {"thread_id": request.session_id}}
     try:
         snapshot = await graph.aget_state(config)
@@ -419,6 +438,50 @@ async def terminate(request: DecideRequest, raw_request: Request):
             except Exception as e:
                 logger.warning("终止会话 %s 时出错: %s", request.session_id, e)
     return {"status": "terminated", "content": "分析已终止。"}
+
+
+@router.get("/api/chat/session/{session_id}")
+async def get_session_state(session_id: str, raw_request: Request):
+    """查询会话当前状态（需登录且为会话归属人）。
+
+    用于前端刷新页面或服务重启后恢复界面：
+    - waiting_decision: 分析已完成并等待用户决策，返回概览供前端重建决策卡片
+    - completed:        报告已生成（报告文件从任务列表获取）
+    - idle:             会话不存在或无进行中的分析
+    """
+    token = _resolve_token(raw_request)
+    current_user = await asyncio.to_thread(get_user_by_token, token) if token else None
+    if not current_user:
+        raise HTTPException(status_code=401, detail="请先登录")
+
+    graph = await get_analysis_graph()
+    config = {"configurable": {"thread_id": session_id}}
+    try:
+        snapshot = await graph.aget_state(config)
+    except ValueError:
+        snapshot = None
+
+    if not snapshot or not snapshot.values:
+        return {"state": "idle"}
+
+    owner_id = (snapshot.values or {}).get("user_id", "")
+    if owner_id != current_user["id"]:
+        raise HTTPException(status_code=403, detail="无权访问该会话")
+
+    values = snapshot.values
+    next_nodes = tuple(snapshot.next or ())
+    # 仅当图停在 human_feedback 中断点（interrupt 等待决策）时才视为等待决策；
+    # 其余 next 状态（如执行中途服务重启）不属于可恢复决策界面
+    if "human_feedback" in next_nodes and values.get("overview"):
+        return {
+            "state": "waiting_decision",
+            "overview": values.get("overview", {}),
+            "task_id": values.get("task_id", ""),
+            "product_name": (values.get("messages") or [{}])[-1].get("content", ""),
+        }
+    if values.get("final_report"):
+        return {"state": "completed", "task_id": values.get("task_id", "")}
+    return {"state": "idle"}
 
 
 # ==================== 遗留端点 ====================
@@ -451,10 +514,13 @@ def _move_report_file(src: str, dest_dir: Path) -> Path:
     return dest
 
 
-def _update_task_progress(task_id: str | None, step: str):
+async def _update_task_progress(task_id: str | None, step: str):
+    """更新任务进度（SQLite 写入为同步 I/O，放入线程池避免阻塞事件循环）"""
     if not task_id:
         return
     try:
-        TaskManager().update_task(task_id, progress=f'{{"step": "{step}"}}')
+        await asyncio.to_thread(
+            TaskManager().update_task, task_id, progress=f'{{"step": "{step}"}}'
+        )
     except Exception as e:
         logger.warning("更新任务进度失败: %s", e)

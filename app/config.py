@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     # ==================== 数据库 ====================
     auth_db_path: str = "data/auth.db"  # 用户认证数据库路径
     task_db_path: str = "data/tasks.db"  # 任务管理数据库路径
+    checkpoint_db_path: str = "data/checkpoints.db"  # LangGraph 会话 checkpoint 路径
 
 
 # 全局单例，各模块直接导入使用

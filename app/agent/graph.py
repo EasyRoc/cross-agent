@@ -28,8 +28,10 @@ Supervisor 模式说明：
 - 质量审核不通过时自动回退重试
 """
 
+from pathlib import Path
+
 from langgraph.graph import StateGraph, END
-from langgraph.checkpoint.memory import MemorySaver
+from app.config import settings
 from app.models.state import AgentState
 from app.agent.nodes import (
     intent_recognition_node,
@@ -127,15 +129,22 @@ def create_graph() -> StateGraph:
 _analysis_graph = None
 
 
-def get_analysis_graph():
+async def get_analysis_graph():
     """获取编译后的 LangGraph 实例（单例）
 
-    首次调用时创建并编译图，后续复用。
+    首次调用时创建 AsyncSqliteSaver 持久化 checkpointer 并编译图，
+    会话状态（含 interrupt 等待决策）跨重启保留。必须在事件循环内调用。
     """
     global _analysis_graph
     if _analysis_graph is None:
-        logger.info("首次编译 LangGraph 工作流")
-        graph = create_graph()
-        _analysis_graph = graph.compile(checkpointer=MemorySaver())
-        logger.info("LangGraph 工作流编译完成（已启用 Checkpointer）")
+        import aiosqlite
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+        db_path = Path(settings.checkpoint_db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = await aiosqlite.connect(str(db_path))
+        checkpointer = AsyncSqliteSaver(conn)
+        await checkpointer.setup()
+        _analysis_graph = create_graph().compile(checkpointer=checkpointer)
+        logger.info("LangGraph 编译完成（checkpoint 持久化: %s）", db_path)
     return _analysis_graph

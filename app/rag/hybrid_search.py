@@ -9,6 +9,8 @@
 当前实现使用稠密向量（语义匹配），预留稀疏向量接口供后续扩展。
 """
 
+import asyncio
+
 from app.rag.milvus_client import get_milvus_client
 from app.rag.embedding import get_embedding_service
 from app.logger import get_logger
@@ -67,8 +69,8 @@ class HybridSearch:
         # Step 2: 生成查询向量
         vector = await self.embedding.embed(rewritten)
 
-        # Step 3: Milvus 向量检索
-        results = self.milvus.search(vector, top_k=top_k)
+        # Step 3: Milvus 向量检索（pymilvus 为同步 gRPC，放入线程池避免阻塞事件循环）
+        results = await asyncio.to_thread(self.milvus.search, vector, top_k=top_k)
         logger.info("混合检索完成: 查询 '%s' 返回 %d 条结果", rewritten, len(results))
 
         return results

@@ -6,15 +6,21 @@
 任务状态机：
   pending → running → completed
                     → failed
+                    → terminated
 
 约束：
   - 每个用户同一时间只能有一个 pending 或 running 状态的任务
-  - 任务报告文件按 user_id/task_id/ 目录隔离
+    （由部分唯一索引在数据库层强制，杜绝并发创建的竞态）
+  - 任务报告文件按 user_id 子目录隔离
+
+连接策略：
+  进程内共享单个连接（WAL + busy_timeout），DDL 仅首次执行，
+  所有操作经线程锁串行化；异步调用方须以 asyncio.to_thread 调用本类方法。
 """
 
 import sqlite3
+import threading
 from pathlib import Path
-from datetime import datetime
 from uuid import uuid4
 
 from app.config import settings
@@ -47,46 +53,75 @@ CREATE INDEX IF NOT EXISTS idx_tasks_user_time
 ON tasks(user_id, created_at DESC);
 """
 
+# 单活跃任务约束：同一用户最多一条 pending/running 记录（数据库层强制）
+TASKS_ACTIVE_UNIQUE_SQL = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_user_active
+ON tasks(user_id) WHERE status IN ('pending', 'running');
+"""
+
+# update_task 允许更新的字段白名单（防止列名拼接注入）
+UPDATABLE_FIELDS = {
+    "status", "progress", "report_md_path", "report_pdf_path",
+    "error_message", "product_name",
+}
+
+# ===== 进程内共享连接（按路径缓存，跨线程复用） =====
+_conn_lock = threading.RLock()
+_conn: sqlite3.Connection | None = None
+_conn_path: str | None = None
+
+
+def _get_shared_conn(db_path: Path) -> sqlite3.Connection:
+    """获取共享数据库连接（首次创建时建表建索引并启用 WAL）"""
+    global _conn, _conn_path
+    with _conn_lock:
+        if _conn is not None and _conn_path == str(db_path):
+            return _conn
+        if _conn is not None:
+            _conn.close()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(TASKS_TABLE_SQL)
+        conn.execute(TASKS_INDEX_SQL)
+        conn.execute(TASKS_LIST_INDEX_SQL)
+        try:
+            conn.execute(TASKS_ACTIVE_UNIQUE_SQL)
+        except sqlite3.OperationalError:
+            # 旧数据中已存在并发双活跃任务时索引创建失败，记录但不阻塞启动
+            logger.warning("单活跃任务唯一索引创建失败（可能存在历史脏数据）")
+        conn.commit()
+        _conn = conn
+        _conn_path = str(db_path)
+        logger.info("任务数据库连接就绪: %s（WAL 已启用）", db_path)
+        return _conn
+
 
 class TaskManager:
-    """异步任务管理器"""
+    """任务管理器（同步方法，异步调用方须用 asyncio.to_thread 包裹）"""
 
     STATUS_PENDING = "pending"
     STATUS_RUNNING = "running"
     STATUS_COMPLETED = "completed"
     STATUS_FAILED = "failed"
+    STATUS_TERMINATED = "terminated"
 
     def __init__(self, db_path: str = None):
         self.db_path = Path(db_path or settings.task_db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_db()
 
-    def _get_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    def _init_db(self):
-        conn = self._get_conn()
-        try:
-            conn.execute(TASKS_TABLE_SQL)
-            conn.execute(TASKS_INDEX_SQL)
-            conn.execute(TASKS_LIST_INDEX_SQL)
-            conn.commit()
-        finally:
-            conn.close()
+    def _conn(self) -> sqlite3.Connection:
+        return _get_shared_conn(self.db_path)
 
     def has_running_task(self, user_id: str) -> bool:
         """检查用户是否有正在运行或等待中的任务"""
-        conn = self._get_conn()
-        try:
-            row = conn.execute(
+        with _conn_lock:
+            row = self._conn().execute(
                 "SELECT id FROM tasks WHERE user_id=? AND status IN ('pending', 'running')",
                 (user_id,),
             ).fetchone()
             return row is not None
-        finally:
-            conn.close()
 
     def create_task(self, user_id: str, product_name: str) -> str:
         """创建新任务
@@ -99,55 +134,53 @@ class TaskManager:
             任务 ID
 
         Raises:
-            RuntimeError: 用户已有活跃任务
+            RuntimeError: 用户已有活跃任务（由唯一索引在数据库层判定，
+                并发创建也不会产生双活跃任务）
         """
-        if self.has_running_task(user_id):
-            raise RuntimeError("用户已有进行中的任务，请等待完成")
-
         task_id = str(uuid4())
-        conn = self._get_conn()
-        try:
-            conn.execute(
-                "INSERT INTO tasks (id, user_id, product_name) VALUES (?, ?, ?)",
-                (task_id, user_id, product_name),
-            )
-            conn.commit()
-            logger.info("任务已创建: id=%s, user=%s, product=%s", task_id, user_id, product_name)
-            return task_id
-        finally:
-            conn.close()
+        with _conn_lock:
+            try:
+                self._conn().execute(
+                    "INSERT INTO tasks (id, user_id, product_name) VALUES (?, ?, ?)",
+                    (task_id, user_id, product_name),
+                )
+                self._conn().commit()
+            except sqlite3.IntegrityError:
+                raise RuntimeError("用户已有进行中的任务，请等待完成")
+        logger.info("任务已创建: id=%s, user=%s, product=%s", task_id, user_id, product_name)
+        return task_id
 
     def update_task(self, task_id: str, **kwargs):
         """更新任务字段
 
         Args:
             task_id: 任务 ID
-            **kwargs: 要更新的字段和值
+            **kwargs: 要更新的字段和值（仅限白名单字段）
+
+        Raises:
+            ValueError: 包含白名单之外的字段
         """
         if not kwargs:
             return
+        bad = set(kwargs) - UPDATABLE_FIELDS
+        if bad:
+            raise ValueError(f"非法的任务更新字段: {bad}")
         fields = ", ".join(f"{k}=?" for k in kwargs)
         values = list(kwargs.values()) + [task_id]
-        conn = self._get_conn()
-        try:
-            conn.execute(
+        with _conn_lock:
+            self._conn().execute(
                 f"UPDATE tasks SET {fields}, updated_at=CURRENT_TIMESTAMP WHERE id=?",
                 values,
             )
-            conn.commit()
-        finally:
-            conn.close()
+            self._conn().commit()
 
     def get_task(self, task_id: str) -> dict | None:
         """获取任务详情"""
-        conn = self._get_conn()
-        try:
-            row = conn.execute(
+        with _conn_lock:
+            row = self._conn().execute(
                 "SELECT * FROM tasks WHERE id=?", (task_id,)
             ).fetchone()
             return dict(row) if row else None
-        finally:
-            conn.close()
 
     def delete_task(self, task_id: str, user_id: str) -> bool:
         """删除任务（校验所有权）
@@ -159,30 +192,24 @@ class TaskManager:
         Returns:
             是否成功删除
         """
-        conn = self._get_conn()
-        try:
-            row = conn.execute(
+        with _conn_lock:
+            row = self._conn().execute(
                 "SELECT id FROM tasks WHERE id=? AND user_id=?", (task_id, user_id)
             ).fetchone()
             if not row:
                 return False
-            conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
-            conn.commit()
+            self._conn().execute("DELETE FROM tasks WHERE id=?", (task_id,))
+            self._conn().commit()
             logger.info("任务已删除: id=%s, user=%s", task_id, user_id)
             return True
-        finally:
-            conn.close()
 
     def list_user_tasks(
         self, user_id: str, limit: int = 20, offset: int = 0
     ) -> list[dict]:
         """获取用户的任务列表（按创建时间倒序）"""
-        conn = self._get_conn()
-        try:
-            rows = conn.execute(
+        with _conn_lock:
+            rows = self._conn().execute(
                 "SELECT * FROM tasks WHERE user_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?",
                 (user_id, limit, offset),
             ).fetchall()
             return [dict(r) for r in rows]
-        finally:
-            conn.close()

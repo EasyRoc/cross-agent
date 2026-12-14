@@ -9,6 +9,7 @@
 """
 
 import sqlite3
+import threading
 from pathlib import Path
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -33,15 +34,32 @@ CREATE TABLE IF NOT EXISTS users (
 );
 """
 
+# ===== 进程内共享连接（DDL 仅首次执行，操作经线程锁串行化） =====
+_db_lock = threading.RLock()
+_db_conn: sqlite3.Connection | None = None
+_db_path: str | None = None
+
 
 def _get_db() -> sqlite3.Connection:
-    """获取认证数据库连接"""
-    db_path = Path(settings.auth_db_path)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(USERS_TABLE_SQL)
-    conn.row_factory = sqlite3.Row
-    return conn
+    """获取认证数据库共享连接（首次创建时建表并启用 WAL）"""
+    global _db_conn, _db_path
+    with _db_lock:
+        db_path = str(Path(settings.auth_db_path))
+        if _db_conn is not None and _db_path == db_path:
+            return _db_conn
+        if _db_conn is not None:
+            _db_conn.close()
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(USERS_TABLE_SQL)
+        conn.commit()
+        _db_conn = conn
+        _db_path = db_path
+        logger.info("认证数据库连接就绪: %s（WAL 已启用）", db_path)
+        return _db_conn
 
 
 # ==================== 密码处理 ====================
@@ -111,8 +129,8 @@ def register_user(username: str, password: str, display_name: str = "") -> dict:
     Raises:
         ValueError: 用户名已存在
     """
-    conn = _get_db()
-    try:
+    with _db_lock:
+        conn = _get_db()
         existing = conn.execute(
             "SELECT id FROM users WHERE username=?", (username,)
         ).fetchone()
@@ -126,14 +144,12 @@ def register_user(username: str, password: str, display_name: str = "") -> dict:
             (user_id, username, pwd_hash, display_name or username),
         )
         conn.commit()
-        logger.info("用户注册成功: username=%s, id=%s", username, user_id)
-        return {
-            "id": user_id,
-            "username": username,
-            "display_name": display_name or username,
-        }
-    finally:
-        conn.close()
+    logger.info("用户注册成功: username=%s, id=%s", username, user_id)
+    return {
+        "id": user_id,
+        "username": username,
+        "display_name": display_name or username,
+    }
 
 
 def login_user(username: str, password: str) -> dict:
@@ -149,8 +165,8 @@ def login_user(username: str, password: str) -> dict:
     Raises:
         ValueError: 用户名或密码错误
     """
-    conn = _get_db()
-    try:
+    with _db_lock:
+        conn = _get_db()
         row = conn.execute(
             "SELECT id, username, password_hash, display_name FROM users WHERE username=?",
             (username,),
@@ -169,31 +185,26 @@ def login_user(username: str, password: str) -> dict:
         )
         conn.commit()
 
-        token = create_token(user["id"])
-        logger.info("用户登录成功: username=%s", username)
-        return {
-            "token": token,
-            "user": {
-                "id": user["id"],
-                "username": user["username"],
-                "display_name": user["display_name"],
-            },
-        }
-    finally:
-        conn.close()
+    token = create_token(user["id"])
+    logger.info("用户登录成功: username=%s", username)
+    return {
+        "token": token,
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "display_name": user["display_name"],
+        },
+    }
 
 
 def get_user_by_id(user_id: str) -> dict | None:
     """根据 ID 查询用户信息"""
-    conn = _get_db()
-    try:
-        row = conn.execute(
+    with _db_lock:
+        row = _get_db().execute(
             "SELECT id, username, display_name, avatar_url, created_at FROM users WHERE id=?",
             (user_id,),
         ).fetchone()
         return dict(row) if row else None
-    finally:
-        conn.close()
 
 
 def get_user_by_token(token: str) -> dict | None:

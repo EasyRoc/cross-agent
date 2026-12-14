@@ -32,13 +32,50 @@ const STATE = {
 
 function getSessionId() {
   if (!STATE.sessionId) {
-    STATE.sessionId = 's_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+    // 优先从 sessionStorage 恢复（刷新页面后会话不丢，服务重启后可恢复决策界面）
+    STATE.sessionId = sessionStorage.getItem('agent_session_id') ||
+      's_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+    sessionStorage.setItem('agent_session_id', STATE.sessionId);
   }
   return STATE.sessionId;
 }
 
 function getToken() {
   return localStorage.getItem('agent_token');
+}
+
+// ==================== 会话恢复 ====================
+
+async function restoreSession() {
+  // 页面刷新/服务重启后，检查上次会话是否停在"等待决策"，是则重建决策卡片
+  const token = getToken();
+  const sessionId = sessionStorage.getItem('agent_session_id');
+  if (!token || !sessionId) return;
+  STATE.sessionId = sessionId;
+
+  try {
+    const resp = await fetch(`/api/chat/session/${sessionId}`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    if (!resp.ok) return; // 401/403/无会话 → 不恢复
+    const data = await resp.json();
+
+    if (data.state === 'waiting_decision' && data.overview &&
+        Object.keys(data.overview).length) {
+      hideWelcome();
+      STATE.overviewData = data.overview;
+      showOverview(data.overview);
+      setProcessing(false);
+      // 分析仍在等待决策，输入区保持禁用，与收到 overview 事件后的状态一致
+      document.getElementById('inputBox').disabled = true;
+      document.getElementById('sendBtn').disabled = true;
+      addMessage('检测到未完成的分析，请在右侧查看概览并做出决策。', 'system');
+    } else if (data.state === 'completed') {
+      addMessage('上次分析已完成，可在任务列表中查看和下载报告。', 'system');
+    }
+  } catch (e) {
+    console.warn('[restore] 会话状态恢复失败:', e);
+  }
 }
 
 // ==================== SSE 流式请求 ====================
@@ -365,6 +402,7 @@ function startNewAnalysis() {
   document.getElementById('inputBox').disabled = false;
   document.getElementById('sendBtn').disabled = false;
   STATE.sessionId = Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 6);
+  sessionStorage.setItem('agent_session_id', STATE.sessionId);
   document.getElementById('inputBox').focus();
 }
 
@@ -636,4 +674,6 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('taskListCard').style.display = 'block';
     if (window.renderTaskList) window.renderTaskList();
   }
+
+  restoreSession();
 });

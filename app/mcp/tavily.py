@@ -11,6 +11,8 @@ Tavily 网络检索 MCP
 4. LLM 兜底生成（完全由 LLM 生成模拟数据）
 """
 
+import asyncio
+
 from app.config import settings
 from app.mcp.base import BaseMCP, ProductResult
 from app.logger import get_logger
@@ -120,9 +122,10 @@ class TavilyMCP(BaseMCP):
         t_range = time_map.get(time_range)
         logger.info("Tavily 搜索: query=%s, time_range=%s", query, time_range)
 
-        # 调用 Tavily API
+        # 调用 Tavily API（SDK 为同步实现，放入线程池避免阻塞事件循环）
         try:
-            response = self.client.search(
+            response = await asyncio.to_thread(
+                self.client.search,
                 query=f"{query} 商品 市场 分析 趋势",
                 search_depth="advanced",
                 max_results=limit,

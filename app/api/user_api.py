@@ -13,6 +13,7 @@
   GET  /api/tasks/{id}/download/pdf  — 下载 PDF 报告（需鉴权）
 """
 
+import asyncio
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Header, Depends, Query
 from fastapi.responses import FileResponse
@@ -50,7 +51,8 @@ async def require_user(authorization: str = Header(""), token: str = "") -> dict
         token_value = authorization[7:]
     if not token_value:
         raise HTTPException(status_code=401, detail="缺少认证信息")
-    user = get_user_by_token(token_value)
+    # SQLite 查询为同步 I/O，放入线程池避免阻塞事件循环
+    user = await asyncio.to_thread(get_user_by_token, token_value)
     if not user:
         raise HTTPException(status_code=401, detail="Token 无效或已过期")
     return user
@@ -67,7 +69,7 @@ async def register(req: RegisterRequest):
     if len(req.password) < 4:
         raise HTTPException(status_code=400, detail="密码至少 4 个字符")
     try:
-        user = register_user(req.username, req.password, req.display_name)
+        user = await asyncio.to_thread(register_user, req.username, req.password, req.display_name)
         logger.info("新用户注册: %s", req.username)
         return {"message": "注册成功", "user": user}
     except ValueError as e:
@@ -78,7 +80,7 @@ async def register(req: RegisterRequest):
 async def login(req: LoginRequest):
     """用户登录，返回 JWT token"""
     try:
-        result = login_user(req.username, req.password)
+        result = await asyncio.to_thread(login_user, req.username, req.password)
         logger.info("用户登录: %s", req.username)
         return result
     except ValueError as e:
@@ -99,7 +101,9 @@ async def list_tasks(page: int = 1, page_size: int = 20, user: dict = Depends(re
     """获取当前用户的任务列表（按创建时间倒序）"""
     manager = TaskManager()
     offset = (page - 1) * page_size
-    tasks = manager.list_user_tasks(user["id"], limit=page_size, offset=offset)
+    tasks = await asyncio.to_thread(
+        manager.list_user_tasks, user["id"], limit=page_size, offset=offset
+    )
     return {"tasks": tasks, "page": page, "page_size": page_size}
 
 
@@ -107,7 +111,7 @@ async def list_tasks(page: int = 1, page_size: int = 20, user: dict = Depends(re
 async def get_task(task_id: str, user: dict = Depends(require_user)):
     """获取任务详情"""
     manager = TaskManager()
-    task = manager.get_task(task_id)
+    task = await asyncio.to_thread(manager.get_task, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     if task["user_id"] != user["id"]:
@@ -119,7 +123,7 @@ async def get_task(task_id: str, user: dict = Depends(require_user)):
 async def delete_task(task_id: str, user: dict = Depends(require_user)):
     """删除任务"""
     manager = TaskManager()
-    ok = manager.delete_task(task_id, user["id"])
+    ok = await asyncio.to_thread(manager.delete_task, task_id, user["id"])
     if not ok:
         raise HTTPException(status_code=404, detail="任务不存在或无权删除")
     return {"message": "任务已删除"}
@@ -127,10 +131,9 @@ async def delete_task(task_id: str, user: dict = Depends(require_user)):
 
 @router.get("/tasks/{task_id}/download/{fmt}")
 async def download_report(task_id: str, fmt: str, token: str = Query(""), user: dict = Depends(require_user)):
-    """下载任务报告文件，支持 Authorization header 或 ?token= 查询参数"""
-    """下载任务报告文件（md 或 pdf）"""
+    """下载任务报告文件（md 或 pdf），支持 Authorization header 或 ?token= 查询参数"""
     manager = TaskManager()
-    task = manager.get_task(task_id)
+    task = await asyncio.to_thread(manager.get_task, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
     if task["user_id"] != user["id"]:
