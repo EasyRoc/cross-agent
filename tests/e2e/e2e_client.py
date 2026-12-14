@@ -145,6 +145,24 @@ def main():
     check("确认后任务标记 completed",
           any(e == "task_status" and d.get("status") == "completed" for e, d in ev), str(ev))
 
+    # ===== 7.5 长期记忆：报告生成后沉淀分析历史与偏好 =====
+    r = c.get(BASE + "/api/memory", headers={"Authorization": f"Bearer {token_a}"})
+    mem = r.json().get("memory", {}) if r.status_code == 200 else {}
+    check("长期记忆接口可访问且结构完整",
+          r.status_code == 200
+          and isinstance(mem.get("analysis_history"), list)
+          and isinstance(mem.get("preferences"), dict),
+          f"status={r.status_code}, keys={list(mem.keys())}")
+    check("长期记忆含本次分析历史（男式衬衫）",
+          any("男式衬衫" in (h.get("product") or "") for h in mem.get("analysis_history", [])),
+          str(mem.get("analysis_history", [])[:2]))
+    check("长期记忆沉淀用户偏好（平台/维度非空）",
+          bool(mem.get("preferences", {}).get("platforms"))
+          and bool(mem.get("preferences", {}).get("dimensions")),
+          str(mem.get("preferences", {})))
+    r = c.get(BASE + "/api/memory")
+    check("长期记忆接口未鉴权返回 401", r.status_code == 401, f"got {r.status_code}")
+
     # ===== 8. 重复决策被拦截 =====
     ev = sse_post("/api/chat/decide",
                   {"session_id": "e2e_a1", "action": "confirm"}, token=token_a)

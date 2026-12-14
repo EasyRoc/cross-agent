@@ -44,6 +44,7 @@ from app.config import settings
 from app.models.state import INITIAL_STATE
 from app.llm.client import get_llm_client
 from app.memory.short_term import ShortTermMemory
+from app.memory.long_term import get_long_term_memory
 from app.report.generator import get_report_generator
 from app.agent.prompts import INTENT_PROMPT
 from app.auth import get_user_by_token
@@ -308,6 +309,16 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
     resume_data = {"action": action}
     if action == "reject":
         resume_data["feedback"] = feedback
+        # 反馈历史写入长期记忆（供后续分析的参数提取个性化参考）
+        if feedback:
+            try:
+                product = (state_values.get("params") or {}).get("product", "")
+                await asyncio.to_thread(
+                    get_long_term_memory().add_feedback,
+                    current_user["id"], product, feedback,
+                )
+            except Exception as e:
+                logger.warning("保存反馈历史失败: %s", e)
 
     try:
         async for mode, chunk in graph.astream(Command(resume=resume_data), config, stream_mode=["updates", "custom"]):

@@ -7,6 +7,7 @@
   POST /api/register         — 用户注册
   POST /api/login            — 用户登录
   GET  /api/me               — 获取当前用户信息（需鉴权）
+  GET  /api/memory           — 长期记忆摘要（偏好/分析历史/反馈历史，需鉴权）
   GET  /api/tasks            — 用户任务列表（需鉴权）
   GET  /api/tasks/{id}       — 任务详情（需鉴权）
   GET  /api/tasks/{id}/download/md   — 下载 Markdown 报告（需鉴权）
@@ -20,6 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.auth import register_user, login_user, get_user_by_token
+from app.memory.long_term import get_long_term_memory
 from app.task.manager import TaskManager
 from app.logger import get_logger
 
@@ -91,6 +93,13 @@ async def login(req: LoginRequest):
 async def get_me(user: dict = Depends(require_user)):
     """获取当前用户信息"""
     return {"user": user}
+
+
+@router.get("/memory")
+async def get_memory(user: dict = Depends(require_user)):
+    """获取当前用户的长期记忆摘要（用户偏好 + 分析历史 + 反馈历史）"""
+    memory = await asyncio.to_thread(get_long_term_memory().get_summary, user["id"])
+    return {"memory": memory}
 
 
 # ==================== 任务路由 ====================

@@ -11,6 +11,7 @@
 - normal_chat 或 confidence < 0.7 → 直接 LLM 回复，流程结束
 """
 
+import asyncio
 import json
 from app.llm.client import get_llm_client
 from app.config import settings
@@ -51,7 +52,7 @@ async def intent_recognition_node(state: dict) -> dict:
     # ===== 半快通路：intent 已知，只需提取参数 =====
     if state.get("intent") == "product_analysis" and not state.get("params"):
         logger.info("意图已知，直接提取参数")
-        return await _extract_params_only(user_input)
+        return await _extract_params_only(user_input, user_id=state.get("user_id", ""))
 
     logger.info("意图识别: %s...", user_input[:60])
 
@@ -82,11 +83,15 @@ async def intent_recognition_node(state: dict) -> dict:
         }
 
     # ===== Step 2: 提取分析参数 =====
-    return await _extract_params_only(user_input)
+    return await _extract_params_only(user_input, user_id=state.get("user_id", ""))
 
 
-async def _extract_params_only(user_input: str) -> dict:
-    """仅提取分析参数（intent 已确认为 product_analysis）。"""
+async def _extract_params_only(user_input: str, user_id: str = "") -> dict:
+    """仅提取分析参数（intent 已确认为 product_analysis）。
+
+    user_id 非空时把长期记忆（常用平台/维度、历史分析、改进要求）
+    作为 system 消息注入，供参数提取个性化参考。
+    """
     from app.models.enums import Platform, ALL_DIMENSIONS
     from app.agent.prompts import PARAMS_EXTRACT_PROMPT
 
@@ -99,9 +104,26 @@ async def _extract_params_only(user_input: str) -> dict:
         dimensions=dimensions_str,
     )
 
+    # 长期记忆注入（SQLite 读取为同步 I/O，放入线程池）
+    messages = [{"role": "user", "content": params_prompt}]
+    if user_id:
+        try:
+            from app.memory.long_term import get_long_term_memory
+            memory_context = await asyncio.to_thread(
+                get_long_term_memory().get_context, user_id
+            )
+            if memory_context:
+                messages.insert(0, {
+                    "role": "system",
+                    "content": "以下是该用户的历史偏好，仅供参考（本次请求的明确要求优先）：\n" + memory_context,
+                })
+                logger.info("参数提取注入长期记忆: user=%s", user_id)
+        except Exception as e:
+            logger.warning("读取长期记忆失败，跳过注入: %s", e)
+
     try:
         params = await llm.chat_json(
-            messages=[{"role": "user", "content": params_prompt}],
+            messages=messages,
             model=settings.intent_model,
         )
         logger.info("参数提取完成: product=%s, platforms=%s, dimensions=%s, time=%s",

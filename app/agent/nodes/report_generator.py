@@ -7,6 +7,7 @@
 报告内容保存为 .md 和 .pdf 文件供用户下载。
 """
 
+import asyncio
 import json
 from datetime import datetime
 from app.llm.client import get_llm_client
@@ -71,6 +72,23 @@ async def final_report_generator_node(state: dict) -> dict:
     # 生成文件名（含时间戳，避免重复）；商品名经消毒，防止路径穿越
     filename = f"{sanitize_filename(product)}_市场分析报告_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     logger.info("报告文件名: %s", filename)
+
+    # 长期记忆：记录本次分析并沉淀平台/维度偏好（SQLite 写入放入线程池）
+    user_id = state.get("user_id", "")
+    if user_id:
+        try:
+            from app.memory.long_term import get_long_term_memory
+            await asyncio.to_thread(
+                get_long_term_memory().add_analysis,
+                user_id,
+                product,
+                time_range=time_range,
+                platforms=platforms,
+                dimensions=params.get("dimensions", []),
+                report_file=filename,
+            )
+        except Exception as e:
+            logger.warning("保存长期记忆失败: %s", e)
 
     return {
         "final_report": report,

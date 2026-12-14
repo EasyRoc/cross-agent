@@ -178,6 +178,7 @@ APP_PORT=8000
 | `/api/chat/session/{session_id}` | GET | 查询会话状态（刷新/重启后恢复决策界面，需鉴权） |
 | `/api/register` · `/api/login` | POST | 用户注册 / 登录（返回 JWT） |
 | `/api/me` | GET | 当前用户信息（需鉴权） |
+| `/api/memory` | GET | 长期记忆摘要：偏好/分析历史/反馈历史（需鉴权） |
 | `/api/tasks` · `/api/tasks/{id}` | GET | 任务列表 / 详情（需鉴权） |
 | `/api/tasks/{id}/download/md` · `/pdf` | GET | 报告下载（需鉴权，支持 `?token=` 参数） |
 

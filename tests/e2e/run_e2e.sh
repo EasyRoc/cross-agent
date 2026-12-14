@@ -45,6 +45,7 @@ start_app() {
     AUTH_DB_PATH="$WORK_DIR/auth.db" \
     TASK_DB_PATH="$WORK_DIR/tasks.db" \
     CHECKPOINT_DB_PATH="$WORK_DIR/checkpoints.db" \
+    MEMORY_DB_PATH="$WORK_DIR/memory.db" \
     REPORT_OUTPUT_DIR="$WORK_DIR/reports" \
     JWT_SECRET_KEY=e2e-secret \
       exec "$UVICORN" app.main:app --host 127.0.0.1 --port "$APP_PORT"
