@@ -1,0 +1,125 @@
+"""E2E mock：OpenAI 兼容 LLM 服务（阿里百炼替身）
+
+行为设计：
+- /v1/chat/completions 前 6 次请求返回 429（耗尽 openai SDK 内部 2 次重试后，
+  仍能让 app 层的限流退避重试逻辑生效：第 3 次应用层尝试起放行）
+- 按 prompt 特征分发响应，覆盖：意图识别 / 参数提取 / 数据兜底生成 /
+  查询改写 / 12 维分析 / 质量审核（首轮故意不通过）/ 概览 / 报告
+- /v1/embeddings 返回 1024 维固定向量
+"""
+import json
+import re
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+app = FastAPI()
+state = {"chat_requests": 0, "quality_reviews": 0}
+
+
+def intent_of(prompt: str) -> str:
+    m = re.search(r"用户输入：(.+)", prompt)
+    user_input = m.group(1).strip() if m else ""
+    if "分析" in user_input:
+        return json.dumps({"intent": "product_analysis", "confidence": 0.95}, ensure_ascii=False)
+    return json.dumps({"intent": "normal_chat", "confidence": 0.9}, ensure_ascii=False)
+
+
+def params_of(prompt: str) -> str:
+    m = re.search(r"用户请求：(.+)", prompt)
+    product = (m.group(1).strip() if m else "男式衬衫")[:20]
+    return json.dumps({
+        "product": product,
+        "platforms": ["全网"],
+        "dimensions": ["爆款", "价格带", "配色"],
+        "time_range": "近30天",
+        "custom_start": None,
+        "custom_end": None,
+    }, ensure_ascii=False)
+
+
+def products() -> list:
+    return [
+        {"name": f"测试衬衫A{i}", "price": 99.0 + i * 120, "category": "男装",
+         "material": "纯棉", "color": ["白", "蓝", "灰"][i % 3], "style": "商务",
+         "target_audience": "男性", "description": f"mock 商品{i}", "tags": ["爆款", "夏季"]}
+        for i in range(5)
+    ]
+
+
+def answer_for(prompt: str) -> str:
+    if "意图识别器" in prompt:
+        return intent_of(prompt)
+    if "提取商品分析参数" in prompt:
+        return params_of(prompt)
+    if "生成合理的模拟商品数据" in prompt:
+        return json.dumps(products(), ensure_ascii=False)
+    if "商品向量检索的格式" in prompt:
+        return "男式衬衫 爆款"
+    if "质量审核专家" in prompt:
+        state["quality_reviews"] += 1
+        if state["quality_reviews"] == 1:
+            # 首轮故意不通过，触发 quality_review → data_collector 回退分支
+            return json.dumps({
+                "passed": False, "score": 55,
+                "issues": [{"severity": "medium", "description": "mock: 首轮不通过"}],
+                "missing_dimensions": [], "suggestions": ["mock 改进建议"],
+            }, ensure_ascii=False)
+        return json.dumps({"passed": True, "score": 88, "issues": [],
+                           "missing_dimensions": [], "suggestions": []}, ensure_ascii=False)
+    if "总编" in prompt:
+        return json.dumps({
+            "title": "男式衬衫市场分析概览",
+            "summary": "mock 概览摘要：市场平稳增长，价格带集中在 100-400 元。",
+            "key_findings": ["发现一：基础款销量占比最高", "发现二：纯棉材质为主流",
+                             "发现三：价格带 100-400 元竞争最激烈"],
+            "dimension_summaries": {"爆款": "基础款是爆款主力", "价格带": "100-400 元为主",
+                                    "配色": "白蓝灰为主流"},
+        }, ensure_ascii=False)
+    if "撰写专家" in prompt:
+        return "# 男式衬衫 市场分析报告\n\n## 一、核心发现\n\nmock 报告正文，含数据支撑。\n"
+    if "维度进行深入分析" in prompt or "重新从" in prompt:
+        m = re.search(r'从"(.+?)"维度', prompt)
+        dim = m.group(1) if m else "未知"
+        return f"【{dim}维度分析】mock 分析结论：该维度表现平稳，有数据支撑。"
+    return "mock 默认回复"
+
+
+@app.post("/v1/chat/completions")
+async def chat_completions(request: Request):
+    state["chat_requests"] += 1
+    if state["chat_requests"] <= 6:
+        return JSONResponse(
+            status_code=429,
+            content={"error": {"message": "mock rate limited", "code": "rate_limit_exceeded"}},
+        )
+    body = await request.json()
+    content = answer_for(body["messages"][-1]["content"])
+    if body.get("stream"):
+        def gen():
+            for i in range(0, len(content), 8):
+                chunk = {"choices": [{"delta": {"content": content[i:i + 8]}}]}
+                yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(gen(), media_type="text/event-stream")
+    return {
+        "id": "mock", "object": "chat.completion", "created": 0,
+        "model": body.get("model", "mock"),
+        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+@app.post("/v1/embeddings")
+async def embeddings(request: Request):
+    return {"object": "list",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.01] * 1024}],
+            "model": "mock-embedding",
+            "usage": {"prompt_tokens": 1, "total_tokens": 1}}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    import os
+
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("E2E_MOCK_PORT", "9377")), log_level="warning")
