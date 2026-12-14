@@ -66,15 +66,16 @@ class MilvusClient:
             self.connected = False
             logger.info("Milvus 已断开连接")
 
-    def create_collection(self, dim: int = 1024):
+    def create_collection(self, dim: int | None = None):
         """创建商品目录集合
 
         集合包含密集向量字段和商品属性字段，
         自动创建 IVF_FLAT 向量索引。
 
         Args:
-            dim: 向量维度，需与 Embedding 模型输出维度一致
+            dim: 向量维度，需与 Embedding 模型输出维度一致，缺省取配置项 milvus_dense_dim
         """
+        dim = dim or settings.milvus_dense_dim
         self.connect()
         if not self.connected:
             return

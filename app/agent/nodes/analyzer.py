@@ -53,8 +53,9 @@ async def analyze_all_dimensions(state: dict) -> dict:
     logger.info("商品: %s | 维度: %d 个 | 迭代: 第 %d 轮",
                  product, len(dimensions), iteration + 1)
 
-    # 序列化商品数据供 LLM 使用（截取前 20 条、前 6000 字符）
-    data_json = json.dumps(raw_data[:20], ensure_ascii=False, indent=2)[:6000]
+    # 序列化商品数据供 LLM 使用：按条数截断（前 15 条），
+    # 不按字符截断——硬切字符串可能截断 JSON 转义序列产生脏数据
+    data_json = json.dumps(raw_data[:15], ensure_ascii=False, indent=2)
 
     async def analyze_one(dim: str) -> tuple[str, str]:
         """分析单个维度

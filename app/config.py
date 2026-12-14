@@ -51,7 +51,6 @@ class Settings(BaseSettings):
 
     # ==================== 记忆系统 ====================
     short_term_window: int = 20   # 短期记忆保留的对话轮数
-    summary_max_tokens: int = 2000  # 摘要最大 Token 数
 
     # ==================== Human-in-the-Loop ====================
     max_iterations: int = 3  # 用户拒绝后最大重新分析次数
@@ -72,9 +71,7 @@ class Settings(BaseSettings):
     milvus_dense_dim: int = 1024  # 密集向量维度
 
     # ==================== RAG 检索参数 ====================
-    rag_dense_weight: float = 0.7   # 密集向量检索权重（语义匹配）
-    rag_sparse_weight: float = 0.3  # 稀疏向量检索权重（关键词匹配）
-    rag_top_k: int = 20  # 检索返回 TOP K 条结果
+    rag_top_k: int = 20  # 检索返回 TOP K 条结果（显式传参时可覆盖）
 
     # ==================== 报告输出 ====================
     report_output_dir: str = "reports"  # 报告文件输出目录

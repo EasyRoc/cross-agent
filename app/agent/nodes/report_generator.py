@@ -57,16 +57,16 @@ async def final_report_generator_node(state: dict) -> dict:
         analysis_results=json.dumps(analysis_results, ensure_ascii=False)[:8000],
     )
 
-    try:
-        report = await llm.chat(
-            messages=[{"role": "user", "content": prompt}],
-            model=settings.report_model,
-        )
-        report = report.strip()
-        logger.info("报告生成完成，长度 %d 字符", len(report))
-    except Exception as e:
-        logger.error("报告生成失败: %s", e)
-        report = f"# {product} 市场分析报告\n\n报告生成失败: {str(e)}"
+    # 生成失败直接上抛：由 chat.py 的异常处理将任务标为 failed 并发送 SSE error 事件，
+    # 绝不能把"报告生成失败"占位文本存成报告、把任务标为 completed
+    report = await llm.chat(
+        messages=[{"role": "user", "content": prompt}],
+        model=settings.report_model,
+    )
+    report = report.strip()
+    if not report:
+        raise RuntimeError("报告生成返回空内容")
+    logger.info("报告生成完成，长度 %d 字符", len(report))
 
     # 生成文件名（含时间戳，避免重复）；商品名经消毒，防止路径穿越
     filename = f"{sanitize_filename(product)}_市场分析报告_{datetime.now().strftime('%Y%m%d_%H%M%S')}"

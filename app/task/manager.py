@@ -65,6 +65,9 @@ UPDATABLE_FIELDS = {
     "error_message", "product_name",
 }
 
+# 任务状态机合法取值：pending → running → completed/failed/terminated
+VALID_STATUSES = {"pending", "running", "completed", "failed", "terminated"}
+
 # ===== 进程内共享连接（按路径缓存，跨线程复用） =====
 _conn_lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -165,6 +168,8 @@ class TaskManager:
         bad = set(kwargs) - UPDATABLE_FIELDS
         if bad:
             raise ValueError(f"非法的任务更新字段: {bad}")
+        if "status" in kwargs and kwargs["status"] not in VALID_STATUSES:
+            raise ValueError(f"非法的任务状态: {kwargs['status']}")
         fields = ", ".join(f"{k}=?" for k in kwargs)
         values = list(kwargs.values()) + [task_id]
         with _conn_lock:

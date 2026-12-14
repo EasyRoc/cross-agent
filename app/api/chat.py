@@ -43,6 +43,7 @@ from app.models.state import INITIAL_STATE
 from app.llm.client import get_llm_client
 from app.memory.short_term import ShortTermMemory
 from app.report.generator import get_report_generator
+from app.agent.prompts import INTENT_PROMPT
 from app.auth import get_user_by_token
 from app.task.manager import TaskManager
 from app.agent.graph import get_analysis_graph
@@ -50,17 +51,6 @@ from app.logger import get_logger
 
 router = APIRouter()
 logger = get_logger(__name__)
-
-# 快速意图识别 prompt（仅用于决定走 graph 还是普通对话）
-INTENT_PROMPT = """你是一个商品分析系统的意图识别器。
-判断用户输入属于以下哪一类：
-1. product_analysis — 商品分析请求（如 "男式衬衫爆款分析"）
-2. normal_chat — 普通对话（如 "你好"）
-
-用户输入：{user_input}
-
-输出 JSON（不要带 markdown 代码块标记）：
-{{"intent": "product_analysis" | "normal_chat", "confidence": 0.0~1.0}}"""
 
 
 class ChatRequest(BaseModel):
@@ -88,13 +78,30 @@ def _resolve_token(request: Request) -> str:
     return request.query_params.get("token", "")
 
 
+# ==================== 会话记忆 ====================
+
+# 会话级对话历史缓存（进程内，普通对话与分析共享；LRU 上限防内存无限增长）
+_SESSION_HISTORIES: dict[str, list[dict]] = {}
+_HISTORY_ORDER: list[str] = []
+MAX_HISTORY_SESSIONS = 200
+
+
+def _get_history(session_id: str) -> list[dict]:
+    """获取会话的对话历史（跨请求保留，配合 ShortTermMemory 裁剪窗口）"""
+    if session_id not in _SESSION_HISTORIES:
+        _SESSION_HISTORIES[session_id] = []
+        _HISTORY_ORDER.append(session_id)
+        if len(_HISTORY_ORDER) > MAX_HISTORY_SESSIONS:
+            _SESSION_HISTORIES.pop(_HISTORY_ORDER.pop(0), None)
+    return _SESSION_HISTORIES[session_id]
+
+
 # ==================== 流式生成器 ====================
 
 
 async def _chat_stream(content: str, session_id: str, token: str):
     """处理用户消息：普通对话直接流式回复，商品分析走 LangGraph。"""
     llm = get_llm_client()
-    short_term = ShortTermMemory(window=settings.short_term_window)
 
     # ---------- Token 认证 ----------
     current_user = None
@@ -121,11 +128,14 @@ async def _chat_stream(content: str, session_id: str, token: str):
     # ---------- 2. 普通对话（不走 graph，直接流式 LLM） ----------
     if intent != "product_analysis" or confidence < 0.7:
         logger.info("普通对话模式，流式回复")
-        messages = short_term.add([], "user", content)
+        short_term = ShortTermMemory(window=settings.short_term_window)
+        messages = short_term.add(_get_history(session_id), "user", content)
         full = ""
         async for t in llm.chat_stream(messages=short_term.trim(messages), temperature=0.7):
             full += t
             yield _sse("token", {"content": t})
+        # 助手回复写回会话历史，下一轮对话可延续上下文
+        short_term.add(messages, "assistant", full)
         yield _sse("done", {"intent": "normal_chat"})
         return
 
@@ -135,13 +145,18 @@ async def _chat_stream(content: str, session_id: str, token: str):
         yield _sse("error", {"content": "请先登录后再使用商品分析功能"})
         return
 
+    # 分析请求同样写入会话历史，后续普通对话可延续上下文
+    ShortTermMemory(window=settings.short_term_window).add(
+        _get_history(session_id), "user", content
+    )
+
     state = dict(INITIAL_STATE)
     state["messages"] = [{"role": "user", "content": content}]
     state["intent"] = "product_analysis"
     state["intent_confidence"] = confidence
     state["user_id"] = current_user["id"]
 
-    # 创建任务
+    # 创建任务（状态机：pending → running 在分析真正开始时设置）
     current_task_id = None
     try:
         manager = TaskManager()
@@ -150,9 +165,12 @@ async def _chat_stream(content: str, session_id: str, token: str):
             user_id=current_user["id"],
             product_name=content[:50],
         )
+        await asyncio.to_thread(
+            manager.update_task, current_task_id, status=TaskManager.STATUS_RUNNING
+        )
         state["task_id"] = current_task_id
         yield _sse("task_status", {
-            "task_id": current_task_id, "status": "pending", "progress": "任务已创建",
+            "task_id": current_task_id, "status": "running", "progress": "任务已创建",
         })
     except RuntimeError as e:
         yield _sse("error", {"content": str(e)})
@@ -266,7 +284,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
         if current_task_id:
             await asyncio.to_thread(
                 TaskManager().update_task,
-                current_task_id, status="failed", error_message="用户终止",
+                current_task_id, status=TaskManager.STATUS_TERMINATED,
             )
         logger.info("用户终止分析 (session=%s)", session_id)
         return
@@ -437,6 +455,15 @@ async def terminate(request: DecideRequest, raw_request: Request):
                     pass
             except Exception as e:
                 logger.warning("终止会话 %s 时出错: %s", request.session_id, e)
+        # 同步任务记录状态（terminated 是状态机合法终态，不冒充 failed）
+        task_id = (snapshot.values or {}).get("task_id")
+        if task_id:
+            try:
+                await asyncio.to_thread(
+                    TaskManager().update_task, task_id, status=TaskManager.STATUS_TERMINATED
+                )
+            except Exception as e:
+                logger.warning("终止任务 %s 状态更新失败: %s", task_id, e)
     return {"status": "terminated", "content": "分析已终止。"}
 
 

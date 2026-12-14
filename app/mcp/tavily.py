@@ -68,6 +68,29 @@ FALLBACK_PROMPT = """你是一个电商商品分析专家。用户需要分析�
 要求：数据要合理、有区分度，覆盖不同价格带和风格。"""
 
 
+def _parse_price(value) -> float:
+    """容错解析价格：支持数字、'1,299'、'¥1299.00' 等格式
+
+    解析失败返回 0.0（ProductResult 约定：缺失字段留空，0 表示未知），
+    避免单条脏数据让 float() 抛异常丢掉整批结果。
+    """
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        cleaned = value.replace(",", "").strip()
+        cleaned = "".join(ch for ch in cleaned if ch.isdigit() or ch == ".")
+        try:
+            return float(cleaned) if cleaned else 0.0
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def _normalize_tags(value) -> list:
+    """tags 字段容错：非 list（如模型返回字符串）时丢弃，避免下游序列化失败"""
+    return value if isinstance(value, list) else []
+
+
 class TavilyMCP(BaseMCP):
     """Tavily 网络检索 MCP
 
@@ -117,8 +140,9 @@ class TavilyMCP(BaseMCP):
             logger.warning("Tavily 未配置 API Key，跳过网络检索")
             return []
 
-        # 时间范围映射
-        time_map = {"近7天": "week", "近30天": "month", "近90天": "quarter"}
+        # 时间范围映射（Tavily 仅支持 day/week/month/year，无 90 天档位，
+        # 近90天按 month 处理，由 prompt 中的时间范围描述补充语义）
+        time_map = {"近7天": "week", "近30天": "month", "近90天": "month"}
         t_range = time_map.get(time_range)
         logger.info("Tavily 搜索: query=%s, time_range=%s", query, time_range)
 
@@ -163,20 +187,20 @@ class TavilyMCP(BaseMCP):
             logger.error("LLM 提取商品信息失败: %s", e)
             items = []
 
-        # 映射为统一 ProductResult 格式
+        # 映射为统一 ProductResult 格式（价格/tags 容错，脏数据不中断整批）
         products = []
         for item in items[:5]:
             products.append(ProductResult(
                 platform="tavily",
                 name=item.get("name", ""),
-                price=float(item.get("price", 0)),
+                price=_parse_price(item.get("price", 0)),
                 category=item.get("category", ""),
                 material=item.get("material", ""),
                 color=item.get("color", ""),
                 style=item.get("style", ""),
                 target_audience=item.get("target_audience", ""),
                 description=item.get("description", ""),
-                tags=item.get("tags", []),
+                tags=_normalize_tags(item.get("tags")),
             ))
 
         return products
@@ -225,14 +249,14 @@ class TavilyMCP(BaseMCP):
             products.append(ProductResult(
                 platform="llm_fallback",
                 name=item.get("name", ""),
-                price=float(item.get("price", 0)),
+                price=_parse_price(item.get("price", 0)),
                 category=item.get("category", ""),
                 material=item.get("material", ""),
                 color=item.get("color", ""),
                 style=item.get("style", ""),
                 target_audience=item.get("target_audience", ""),
                 description=item.get("description", ""),
-                tags=item.get("tags", []),
+                tags=_normalize_tags(item.get("tags")),
             ))
 
         return products

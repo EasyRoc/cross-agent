@@ -11,6 +11,7 @@
 
 import asyncio
 
+from app.config import settings
 from app.rag.milvus_client import get_milvus_client
 from app.rag.embedding import get_embedding_service
 from app.logger import get_logger
@@ -39,18 +40,19 @@ class HybridSearch:
         self.milvus = get_milvus_client()
         self.embedding = get_embedding_service()
 
-    async def search(self, query: str, top_k: int = 20) -> list[dict]:
+    async def search(self, query: str, top_k: int | None = None) -> list[dict]:
         """执行混合检索
 
         Args:
             query: 用户原始查询（如 "夏季男士商务衬衫"）
-            top_k: 返回结果数量上限
+            top_k: 返回结果数量上限，缺省取配置项 rag_top_k
 
         Returns:
             商品数据列表，每项包含商品字段和相似度分数
         """
         from app.llm.client import get_llm_client
 
+        top_k = top_k or settings.rag_top_k
         logger.info("混合检索开始: query=%s", query)
 
         # Step 1: Query Rewrite — 用 LLM 优化检索关键词

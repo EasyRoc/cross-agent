@@ -8,6 +8,7 @@
 
 import asyncio
 import json
+import re
 import time
 from typing import AsyncGenerator
 from openai import AsyncOpenAI, RateLimitError, APIError, APIStatusError
@@ -226,8 +227,17 @@ class LLMClient:
                 logger.error("LLM 流式调用失败 [%s]: %s", provider_name, e)
                 raise
 
+    @staticmethod
+    def _strip_json_fences(text: str) -> str:
+        """去掉 LLM 输出中可能包裹的 ```json ... ``` 围栏"""
+        t = text.strip()
+        if t.startswith("```"):
+            t = re.sub(r"^```(?:json)?\s*", "", t)
+            t = re.sub(r"\s*```$", "", t)
+        return t
+
     async def chat_json(self, messages: list[dict], model: str | None = None) -> dict:
-        """JSON 模式对话（自动降级）"""
+        """JSON 模式对话（自动降级；解析失败剥围栏重试一次，仍失败抛异常）"""
         text = await self.chat(
             messages=messages,
             model=model,
@@ -235,9 +245,15 @@ class LLMClient:
         )
         try:
             return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+        # 模型偶尔无视 json_object 约束输出 markdown 围栏，剥掉后再试一次
+        logger.warning("JSON 首次解析失败，剥围栏重试")
+        try:
+            return json.loads(self._strip_json_fences(text))
         except json.JSONDecodeError as e:
             logger.error("JSON 解析失败: %s, 原始内容: %s...", e, text[:200])
-            return {}
+            raise ValueError(f"LLM 返回内容不是合法 JSON: {e}") from e
 
     async def embed(self, text: str) -> list[float]:
         """生成文本向量（自动降级 + 冷却回切）
