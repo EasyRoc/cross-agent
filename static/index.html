@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>商品分析 Agent</title>
+<script>
+// 主题初始化前置到 head：在 DOM 渲染前设置 data-theme，避免暗色模式刷新闪白
+(function () {
+  var t = localStorage.getItem('theme');
+  if (t) document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
 tailwind.config = {
@@ -62,6 +69,8 @@ tailwind.config = {
         </div>
         <!-- 消息会动态插入到这里 -->
       </div>
+      <!-- 用户上滑查看历史时显示，点击回到底部 -->
+      <button class="scroll-bottom-btn" id="scrollBottomBtn" style="display:none;" onclick="scrollToBottom()">↓ 回到底部</button>
     </section>
 
     <!-- 右侧：分析侧边栏 -->
@@ -82,6 +91,15 @@ tailwind.config = {
       <div class="sidebar-card" id="analysisProgress" style="display:none;">
         <div class="card-header">🔍 分析进度</div>
         <div class="progress-list" id="progressList"></div>
+        <!-- 维度级进度（由 dimension SSE 事件逐项点亮） -->
+        <div id="dimensionProgress" style="display:none;padding:0 16px 12px;">
+          <div style="font-size:12px;color:var(--text-secondary);font-weight:600;margin-bottom:6px;">维度分析</div>
+          <div class="progress-list" id="dimensionList"></div>
+        </div>
+        <!-- 分析中常驻终止入口（决策阶段的终止在概览卡内） -->
+        <div style="padding:0 16px 12px;">
+          <button class="btn btn-ghost" id="stopAnalysisBtn" style="display:none;width:100%;" onclick="terminateRunningAnalysis()">⏹ 终止分析</button>
+        </div>
       </div>
 
       <!-- 概览确认 -->

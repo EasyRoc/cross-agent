@@ -12,6 +12,7 @@
 
 import asyncio
 import json
+from langgraph.config import get_stream_writer
 from app.llm.client import get_llm_client
 from app.config import settings
 from app.agent.prompts import ANALYSIS_PROMPT, REANALYSIS_PROMPT
@@ -57,7 +58,27 @@ async def analyze_all_dimensions(state: dict) -> dict:
     # 不按字符截断——硬切字符串可能截断 JSON 转义序列产生脏数据
     data_json = json.dumps(raw_data[:15], ensure_ascii=False, indent=2)
 
-    async def analyze_one(dim: str) -> tuple[str, str]:
+    # 自定义流写入器：逐维度向前端发射进度事件（stream_mode="custom"）。
+    # 不在流式上下文中调用节点时（如单测直连）返回空操作，保证不抛异常
+    try:
+        stream_writer = get_stream_writer()
+    except RuntimeError:
+        stream_writer = None
+
+    def emit_dimension(dim: str, index: int, ok: bool):
+        if stream_writer is None:
+            return
+        try:
+            stream_writer({
+                "dimension": dim,
+                "status": "done" if ok else "failed",
+                "index": index,
+                "total": len(dimensions),
+            })
+        except Exception as e:  # 进度事件失败不影响分析主流程
+            logger.debug("维度进度事件发送失败: %s", e)
+
+    async def analyze_one(dim: str, index: int) -> tuple[str, str]:
         """分析单个维度
 
         Args:
@@ -88,13 +109,15 @@ async def analyze_all_dimensions(state: dict) -> dict:
                 model=settings.analysis_model,
             )
             logger.debug("维度 '%s' 分析完成（%d 字符）", dim, len(result.strip()))
+            emit_dimension(dim, index, ok=True)
             return dim, result.strip()
         except Exception as e:
             logger.error("维度 '%s' 分析失败: %s", dim, e)
+            emit_dimension(dim, index, ok=False)
             return dim, f"分析失败: {str(e)}"
 
     # 并行执行所有维度分析
-    tasks = [analyze_one(dim) for dim in dimensions]
+    tasks = [analyze_one(dim, i) for i, dim in enumerate(dimensions)]
     results = await asyncio.gather(*tasks)
 
     # 汇总结果

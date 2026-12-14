@@ -50,7 +50,10 @@ body {
   font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', -apple-system, sans-serif;
   background: var(--bg-gradient);
   color: var(--text);
+  /* 100dvh：移动端动态视口（地址栏收起时不留空白）；安全区避让底部手势条 */
   height: 100vh;
+  height: 100dvh;
+  padding-bottom: env(safe-area-inset-bottom);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
@@ -60,6 +63,7 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   max-width: 1400px;
   margin: 0 auto;
   padding: 12px 16px 0;
@@ -107,6 +111,7 @@ body {
 
 /* ===== 左侧：对话区 ===== */
 .chat-section {
+  position: relative;  /* 供"回到底部"按钮绝对定位 */
   flex: 1;
   min-width: 0;
   background: var(--surface);
@@ -120,6 +125,24 @@ body {
   overflow: hidden;
   transition: var(--transition);
 }
+/* 用户上滑查看历史时出现的"回到底部"悬浮按钮 */
+.scroll-bottom-btn {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 100px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  z-index: 10;
+  transition: var(--transition);
+}
+.scroll-bottom-btn:hover { color: var(--primary); border-color: var(--primary); }
 .chat-container {
   flex: 1;
   overflow-y: auto;

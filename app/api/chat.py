@@ -20,13 +20,15 @@ SSE + REST API — 基于 LangGraph 的对话端点
      reject → multi_dim_analyzer → ... → human_feedback (再次 interrupt)
 
 SSE 事件：
-  event: token       data: {"content": "..."}
-  event: done        data: {"intent": "..."}
-  event: status      data: {"content": "..."}
-  event: overview    data: {...}
+  event: token        data: {"content": "..."}
+  event: done         data: {"intent": "..."}
+  event: status       data: {"content": "..."}
+  event: stage        data: {"step": "params|collect|analyze|review|overview|report"}
+  event: dimension    data: {"dimension": "配色", "status": "done|failed", "index": 3, "total": 12}
+  event: overview     data: {...}
   event: report_ready data: {markdown_url, pdf_url}
-  event: task_status data: {task_id, status, progress}
-  event: error       data: {"content": "..."}
+  event: task_status  data: {task_id, status, progress}
+  event: error        data: {"content": "..."}
 """
 
 import asyncio
@@ -190,26 +192,38 @@ async def _chat_stream(content: str, session_id: str, token: str):
     yield _sse("status", {"content": "正在分析请求参数并采集数据..."})
 
     try:
-        async for event in graph.astream(state, config, stream_mode="updates"):
-            name = next(iter(event))
-            upd = event[name]
+        async for mode, chunk in graph.astream(state, config, stream_mode=["updates", "custom"]):
+            # 自定义事件：维度级进度（analyzer 节点逐维度发射）
+            if mode == "custom":
+                yield _sse("dimension", chunk)
+                continue
+
+            name = next(iter(chunk))
+            upd = chunk[name]
             if not upd:
                 continue
 
-            if name == "data_collector":
+            if name == "intent_recognition":
+                # 参数提取完成 → 进入采集阶段
+                yield _sse("stage", {"step": "params"})
+
+            elif name == "data_collector":
                 await _update_task_progress(current_task_id, "数据采集")
+                yield _sse("stage", {"step": "collect"})
                 yield _sse("status", {
                     "content": f"已采集 {len(upd.get('raw_data', []))} 条商品数据，正在进行多维度分析...",
                 })
 
             elif name == "multi_dim_analyzer":
                 await _update_task_progress(current_task_id, "多维度分析")
+                yield _sse("stage", {"step": "analyze"})
                 yield _sse("status", {
                     "content": f"已完成 {len(upd.get('analysis_results', {}))} 个维度分析，正在进行质量审核...",
                 })
 
             elif name == "quality_review":
                 await _update_task_progress(current_task_id, "质量审核")
+                yield _sse("stage", {"step": "review"})
                 review = upd.get("quality_review", {})
                 score = review.get("score", 80)
                 passed = review.get("passed", True)
@@ -222,6 +236,7 @@ async def _chat_stream(content: str, session_id: str, token: str):
 
             elif name == "overview_generator":
                 await _update_task_progress(current_task_id, "生成概览")
+                yield _sse("stage", {"step": "overview"})
                 overview = upd.get("overview", {})
                 if overview:
                     yield _sse("overview", {"data": overview})
@@ -295,21 +310,32 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
         resume_data["feedback"] = feedback
 
     try:
-        async for event in graph.astream(Command(resume=resume_data), config, stream_mode="updates"):
-            name = next(iter(event))
-            upd = event[name]
+        async for mode, chunk in graph.astream(Command(resume=resume_data), config, stream_mode=["updates", "custom"]):
+            # 自定义事件：维度级进度（reject 重新分析时也会经过 analyzer）
+            if mode == "custom":
+                yield _sse("dimension", chunk)
+                continue
+
+            name = next(iter(chunk))
+            upd = chunk[name]
             if not upd:
                 continue
 
             if name == "multi_dim_analyzer":
+                yield _sse("stage", {"step": "analyze"})
                 yield _sse("status", {"content": "正在根据反馈重新分析..."})
 
+            elif name == "quality_review":
+                yield _sse("stage", {"step": "review"})
+
             elif name == "overview_generator":
+                yield _sse("stage", {"step": "overview"})
                 overview = upd.get("overview", {})
                 if overview:
                     yield _sse("overview", {"data": overview})
 
             elif name == "final_report_generator":
+                yield _sse("stage", {"step": "report"})
                 yield _sse("status", {"content": "正在生成详细报告..."})
                 report_content = upd.get("final_report", "")
                 report_filename = upd.get("report_filename", "report")

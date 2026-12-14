@@ -17,7 +17,11 @@ const STATE = {
   isProcessing: false,
   pendingDecision: null,   // 'confirm' | 'reject' | 'terminate'：决策请求已发出、未确认
   currentStreamMsg: null,
+  currentAbort: null,      // 当前 SSE 请求的 AbortController（分析中终止用）
+  tokenBuffer: '',         // 流式 token 缓冲，rAF 节流后一次性写入
+  scrollPinned: true,      // 用户是否停留在聊天底部（上滑查看历史时不强制滚底）
   overviewData: null,
+  reportUrls: { md: '', mdName: '', pdf: '', pdfName: '' },
   analysisProgress: [],
   steps: [
     { id: 'params', label: '分析请求参数' },
@@ -83,6 +87,7 @@ async function restoreSession() {
 async function sseFetch(url, body) {
   const token = getToken();
   let resp;
+  STATE.currentAbort = new AbortController();
   try {
     resp = await fetch(url, {
       method: 'POST',
@@ -91,14 +96,25 @@ async function sseFetch(url, body) {
         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(body),
+      signal: STATE.currentAbort.signal,
     });
   } catch (e) {
+    if (e && e.name === 'AbortError') {
+      // 主动中止（如分析中终止），不算错误
+      onStreamEnd();
+      return;
+    }
     console.error('[SSE] 网络错误:', e);
     handleMessage({ type: 'error', content: '网络连接失败，请检查网络后重试' });
     return;
   }
 
   if (!resp.ok) {
+    // 401 统一处理：清 token 跳登录页（带回跳地址）
+    if (resp.status === 401 && typeof handle401 === 'function') {
+      handle401();
+      return;
+    }
     let detail = '请求失败';
     try {
       const err = await resp.json();
@@ -146,6 +162,10 @@ async function sseFetch(url, body) {
       }
     }
   } catch (e) {
+    if (e && e.name === 'AbortError') {
+      onStreamEnd();
+      return;
+    }
     console.error('[SSE] 读取流错误:', e);
     handleMessage({ type: 'error', content: '网络中断，本次回复未完成，请重试' });
   }
@@ -161,13 +181,13 @@ function handleMessage(msg) {
   switch (msg.type) {
 
     case 'token':
-      // 流式 token
+      // 流式 token：先入缓冲，rAF 节流后一次性写入（避免逐 token O(n²) 重排）
       if (!STATE.currentStreamMsg) {
         hideWelcome();
         STATE.currentStreamMsg = addMessage('', 'assistant streaming');
       }
-      STATE.currentStreamMsg.textContent += msg.content;
-      autoScroll();
+      STATE.tokenBuffer += msg.content;
+      scheduleTokenFlush();
       break;
 
     case 'done':
@@ -195,9 +215,17 @@ function handleMessage(msg) {
         document.getElementById('overviewCard').style.display = 'none';
         document.getElementById('feedbackInput').value = '';
       }
-      if (getToken()) {
-        updateProgress(msg.content);
-      }
+      break;
+
+    case 'stage':
+      // 阶段推进事件：由后端显式驱动进度条，替代中文子串匹配
+      removeTyping();
+      advanceToStep(msg.step);
+      break;
+
+    case 'dimension':
+      // 维度级进度事件：逐维度点亮清单
+      renderDimensionProgress(msg);
       break;
 
     case 'overview':
@@ -206,6 +234,7 @@ function handleMessage(msg) {
       STATE.overviewData = msg.data;
       STATE.pendingDecision = null;
       setDecisionBusy(false);
+      hideStopButton();
       if (getToken()) {
         showOverview(msg.data);
         setProcessing(false);
@@ -224,6 +253,7 @@ function handleMessage(msg) {
       removeTyping();
       STATE.pendingDecision = null;
       setDecisionBusy(false);
+      hideStopButton();
       if (getToken()) {
         showReportPanel(msg);
       } else {
@@ -236,6 +266,7 @@ function handleMessage(msg) {
 
     case 'error':
       removeTyping();
+      hideStopButton();
       // 收尾未完成的流式消息，避免残留 streaming 样式
       if (STATE.currentStreamMsg) {
         STATE.currentStreamMsg.classList.remove('streaming');
@@ -281,6 +312,7 @@ function sendMessage() {
   const loggedIn = getToken();
   if (loggedIn) {
     resetProgress();
+    showStopButton();
   } else {
     document.getElementById('analysisProgress').style.display = 'none';
     document.getElementById('analysisParams').style.display = 'none';
@@ -289,6 +321,7 @@ function sendMessage() {
   addMessage(content, 'user');
   input.value = '';
   autoResize(input);
+  autoScroll(true);  // 用户主动发言，强制滚到底部
 
   setProcessing(true);
   input.disabled = true;
@@ -357,19 +390,15 @@ function confirmAnalysis() {
 
 function rejectAnalysis() {
   if (STATE.isProcessing) return;
+  // 反馈允许为空：等价于"重新分析"（后端无反馈时按原始维度重跑）
   const feedbackEl = document.getElementById('feedbackInput');
   const feedback = feedbackEl.value.trim();
-  if (!feedback) {
-    feedbackEl.focus();
-    feedbackEl.style.borderColor = '#ef4444';
-    setTimeout(() => feedbackEl.style.borderColor = '', 2000);
-    return;
-  }
   STATE.pendingDecision = 'reject';
   setDecisionBusy(true);
   STATE.isProcessing = true;
-  addMessage('已提交反馈，正在重新分析...', 'system');
+  addMessage(feedback ? '已提交反馈，正在重新分析...' : '正在重新分析...', 'system');
   resetProgress();
+  showStopButton();
   addTyping();
   sseFetch('/api/chat/decide', {
     session_id: getSessionId(),
@@ -389,6 +418,37 @@ function terminateAnalysis() {
     session_id: getSessionId(),
     action: 'terminate',
   });
+}
+
+// 分析进行中（非决策阶段）的终止：中断 SSE 流 + 调用 REST 终止端点
+async function terminateRunningAnalysis() {
+  if (!confirm('确定要终止当前分析吗？')) return;
+  addMessage('正在终止当前分析...', 'system');
+  // 先中断本地流（服务端检测到断连会取消图执行），再同步任务状态
+  if (STATE.currentAbort) {
+    STATE.currentAbort.abort();
+  }
+  hideStopButton();
+  resetSidebar();
+  setProcessing(false);
+  const input = document.getElementById('inputBox');
+  input.disabled = false;
+  document.getElementById('sendBtn').disabled = false;
+  const token = getToken();
+  try {
+    await fetch('/api/chat/terminate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ session_id: getSessionId(), action: 'terminate' }),
+    });
+  } catch (e) {
+    console.warn('[terminate] 终止请求失败:', e);
+  }
+  addMessage('分析已终止，可以输入新请求。', 'system');
+  input.focus();
 }
 
 function startNewAnalysis() {
@@ -423,34 +483,54 @@ function resetProgress() {
     `;
     list.appendChild(div);
   });
-  updateProgress('分析请求参数');
+  // 清空上一轮的维度进度
+  const dimWrap = document.getElementById('dimensionProgress');
+  if (dimWrap) dimWrap.style.display = 'none';
+  const dimList = document.getElementById('dimensionList');
+  if (dimList) dimList.innerHTML = '';
 }
 
-function updateProgress(statusText) {
-  // 根据状态文本匹配步骤
-  if (statusText.includes('分析请求') || statusText.includes('参数')) markStepDone('params');
-  if (statusText.includes('采集') || statusText.includes('数据')) {
-    markStepDone('params');
-    markStepDone('collect');
+function advanceToStep(stepId) {
+  // stage 事件驱动：stepId 之前的步骤全部标记完成，stepId 处于进行中。
+  // 完全由后端显式事件推进，后端改文案不影响进度渲染
+  const ids = STATE.steps.map(s => s.id);
+  const idx = ids.indexOf(stepId);
+  if (idx < 0) return;  // 'report' 等未在侧边栏展示的步骤直接忽略
+  for (let i = 0; i < idx; i++) markStepDone(ids[i]);
+  const cur = document.getElementById('step_' + stepId);
+  if (cur) {
+    cur.classList.remove('done');
+    cur.classList.add('active');
   }
-  if (statusText.includes('维度分析') || statusText.includes('正在分析')) {
-    markStepDone('params');
-    markStepDone('collect');
-    markStepDone('analyze');
-  }
-  if (statusText.includes('质量审核')) {
-    markStepDone('params');
-    markStepDone('collect');
-    markStepDone('analyze');
-    markStepDone('review');
-  }
-  if (statusText.includes('概览') || statusText.includes('审核通过')) {
-    markStepDone('params');
-    markStepDone('collect');
-    markStepDone('analyze');
-    markStepDone('review');
-    markStepDone('overview');
-  }
+}
+
+function renderDimensionProgress(msg) {
+  const card = document.getElementById('analysisProgress');
+  const wrap = document.getElementById('dimensionProgress');
+  const list = document.getElementById('dimensionList');
+  if (!card || !wrap || !list) return;
+
+  card.style.display = 'block';
+  wrap.style.display = 'block';
+
+  // 同一维度只渲染一次（reject 重跑时先由 resetProgress 清空）
+  const rowId = 'dim_row_' + msg.index;
+  if (document.getElementById(rowId)) return;
+
+  const row = document.createElement('div');
+  row.id = rowId;
+  row.className = 'progress-step done';
+  const dot = document.createElement('span');
+  dot.className = 'step-dot';
+  dot.textContent = msg.status === 'failed' ? '✕' : '✓';
+  if (msg.status === 'failed') dot.style.color = 'var(--danger, #ef4444)';
+  const label = document.createElement('span');
+  label.className = 'step-label';
+  label.textContent = msg.dimension;  // LLM 返回值，必须用 textContent 防 XSS
+  row.appendChild(dot);
+  row.appendChild(label);
+  list.appendChild(row);
+  autoScroll();
 }
 
 function markStepDone(id) {
@@ -488,7 +568,8 @@ function showSidebarParams(content) {
   tags.forEach(t => {
     const span = document.createElement('span');
     span.className = 'param-tag';
-    span.innerHTML = `${t.label}: ${t.value}`;
+    // 用户输入含 HTML 时不能拼 innerHTML，改用 textContent 防 XSS
+    span.textContent = `${t.label}: ${t.value}`;
     list.appendChild(span);
   });
 }
@@ -520,7 +601,11 @@ function showOverview(data) {
   Object.entries(dimData).forEach(([key, val]) => {
     const div = document.createElement('div');
     div.className = 'dim-tag';
-    div.innerHTML = `<strong>${key}</strong>${val}`;
+    // LLM 返回值不可拼 innerHTML，用 DOM API + textContent 防 XSS
+    const strong = document.createElement('strong');
+    strong.textContent = key;
+    div.appendChild(strong);
+    div.appendChild(document.createTextNode(val));
     dims.appendChild(div);
   });
 
@@ -546,8 +631,16 @@ function showReportPanel(data) {
   const card = document.getElementById('reportCard');
   card.style.display = 'block';
 
-  document.getElementById('downloadMd').href = data.markdown_url;
-  document.getElementById('downloadMd').download = data.markdown_filename;
+  // 记录下载地址（点击时走 blob 下载，token 走 Authorization header，不进浏览器历史）
+  STATE.reportUrls = {
+    md: data.markdown_url || '',
+    mdName: data.markdown_filename || 'report.md',
+    pdf: data.pdf_url || '',
+    pdfName: data.pdf_filename || 'report.pdf',
+  };
+  const mdBtn = document.getElementById('downloadMd');
+  mdBtn.href = data.markdown_url || '#';
+  mdBtn.download = data.markdown_filename;
   const pdfBtn = document.getElementById('downloadPdf');
   if (data.pdf_url) {
     pdfBtn.style.display = '';
@@ -575,6 +668,7 @@ function resetSidebar() {
   document.getElementById('analysisProgress').style.display = 'none';
   document.getElementById('overviewCard').style.display = 'none';
   document.getElementById('reportCard').style.display = 'none';
+  hideStopButton();
   // 不隐藏 taskListCard（由登录状态控制）
 }
 
@@ -610,9 +704,69 @@ function removeTyping() {
   if (el) el.remove();
 }
 
-function autoScroll() {
-  const section = document.querySelector('.chat-section');
-  if (section) section.scrollTop = section.scrollHeight;
+function autoScroll(force = false) {
+  // 滚动发生在 .chat-container（.chat-section 本身 overflow:hidden）
+  const section = document.getElementById('chatContainer');
+  if (!section) return;
+  // 用户上滑查看历史时不强制滚底，force 用于用户主动发言等场景
+  if (!force && !STATE.scrollPinned) return;
+  section.scrollTop = section.scrollHeight;
+}
+
+function scrollToBottom() {
+  STATE.scrollPinned = true;
+  autoScroll(true);
+}
+
+// 流式 token 缓冲刷新：requestAnimationFrame 节流，一帧最多写一次 DOM
+let _tokenFlushScheduled = false;
+function scheduleTokenFlush() {
+  if (_tokenFlushScheduled) return;
+  _tokenFlushScheduled = true;
+  requestAnimationFrame(() => {
+    _tokenFlushScheduled = false;
+    if (STATE.currentStreamMsg && STATE.tokenBuffer) {
+      STATE.currentStreamMsg.textContent += STATE.tokenBuffer;
+      STATE.tokenBuffer = '';
+      autoScroll();
+    }
+  });
+}
+
+// ===== 分析中终止按钮 =====
+
+function showStopButton() {
+  const btn = document.getElementById('stopAnalysisBtn');
+  if (btn) btn.style.display = 'block';
+}
+
+function hideStopButton() {
+  const btn = document.getElementById('stopAnalysisBtn');
+  if (btn) btn.style.display = 'none';
+}
+
+// ===== 报告 blob 下载（token 走 header，不进 URL/历史） =====
+
+async function blobDownload(url, filename) {
+  if (!url) return;
+  try {
+    const token = getToken();
+    const resp = await fetch(url, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename || 'report';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+  } catch (e) {
+    console.error('[download] 下载失败:', e);
+    addMessage('❌ 报告下载失败，请稍后重试。', 'error');
+  }
 }
 
 function autoResize(textarea) {
@@ -652,20 +806,47 @@ function toggleSidebar() {
 // ==================== 键盘事件 ====================
 
 document.addEventListener('DOMContentLoaded', () => {
-  // 恢复主题
+  // 恢复主题图标（data-theme 已在 head 内联脚本中设置，避免闪白）
   const saved = localStorage.getItem('theme');
   if (saved) {
-    document.documentElement.setAttribute('data-theme', saved);
     document.getElementById('themeToggle').textContent = saved === 'dark' ? '☀️' : '🌙';
   }
 
   const input = document.getElementById('inputBox');
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // isComposing：IME 组合态（拼音候选中）回车不发送
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendMessage();
     }
   });
+
+  // 聊天区滚动：用户上滑时暂停自动滚底并显示"回到底部"按钮
+  const chatContainer = document.getElementById('chatContainer');
+  if (chatContainer) {
+    chatContainer.addEventListener('scroll', () => {
+      const nearBottom = chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight < 40;
+      STATE.scrollPinned = nearBottom;
+      const btn = document.getElementById('scrollBottomBtn');
+      if (btn) btn.style.display = nearBottom ? 'none' : 'block';
+    });
+  }
+
+  // 报告下载：blob 方式（token 走 Authorization header）
+  const mdBtn = document.getElementById('downloadMd');
+  if (mdBtn) {
+    mdBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      blobDownload(STATE.reportUrls.md, STATE.reportUrls.mdName);
+    });
+  }
+  const pdfBtn = document.getElementById('downloadPdf');
+  if (pdfBtn) {
+    pdfBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      blobDownload(STATE.reportUrls.pdf, STATE.reportUrls.pdfName);
+    });
+  }
 
   if (window.updateUserUI) {
     window.updateUserUI();

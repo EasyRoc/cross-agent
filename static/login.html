@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>登录 - 商品分析 Agent</title>
+<script>
+// 主题初始化前置到 head：与主页统一，避免暗色模式刷新闪白
+(function () {
+  var t = localStorage.getItem('theme');
+  if (t) document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
 tailwind.config = {
@@ -99,8 +106,9 @@ body {
 
   <div class="error-msg" id="errorMsg"></div>
 
-  <!-- 登录表单 -->
-  <form id="loginForm" onsubmit="return doLogin()">
+  <!-- 登录表单：submit 统一由 JS 监听处理（preventDefault 阻止原生提交，
+       不用 onsubmit="return doLogin()" —— async 函数返回 Promise 无法阻止提交） -->
+  <form id="loginForm">
     <div style="margin-bottom:16px;">
       <label style="font-size:13px;font-weight:500;color:#64748b;display:block;margin-bottom:4px;">用户名</label>
       <input class="form-input" id="username" type="text" placeholder="请输入用户名" required autocomplete="username">
@@ -165,8 +173,7 @@ async function doLogin() {
     }
 
     if (isRegisterMode) {
-      // 注册成功，切换到登录模式
-      isRegisterMode = false;
+      // 注册成功，切换到登录模式（toggleMode 内部会翻转 isRegisterMode）
       toggleMode();
       errorMsg.style.color = '#10b981';
       errorMsg.textContent = '注册成功！请登录';
@@ -176,7 +183,10 @@ async function doLogin() {
     // 登录成功，保存 token（key 与 tasks.js 保持一致）
     localStorage.setItem('agent_token', data.token);
     localStorage.setItem('agent_user', JSON.stringify(data.user));
-    window.location.href = '/';
+    // 支持 ?return= 回跳（仅接受站内相对路径，防开放重定向）
+    const params = new URLSearchParams(window.location.search);
+    const returnUrl = params.get('return') || '/';
+    window.location.href = returnUrl.startsWith('/') ? returnUrl : '/';
     return false;
 
   } catch (e) {
@@ -188,10 +198,11 @@ async function doLogin() {
   }
 }
 
-// 回车提交
+// 回车提交走 form 原生 submit 事件（统一 preventDefault，避免双重提交与原生导航）
 document.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('password').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') doLogin();
+  document.getElementById('loginForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    doLogin();
   });
 });
 </script>

@@ -36,6 +36,18 @@ function isLoggedIn() {
   return !!getToken();
 }
 
+// ==================== 401 统一处理 ====================
+
+function handle401() {
+  // Token 失效：清凭据、停轮询、复位 UI，跳登录页并携带回跳地址
+  clearAuth();
+  stopTaskPolling();
+  updateUserUI();
+  if (typeof resetSidebar === 'function') resetSidebar();
+  const returnUrl = encodeURIComponent(window.location.pathname + window.location.search);
+  window.location.href = '/login?return=' + returnUrl;
+}
+
 // ==================== API 请求 ====================
 
 async function apiRequest(url, options = {}) {
@@ -46,8 +58,7 @@ async function apiRequest(url, options = {}) {
   }
   const resp = await fetch(url, { ...options, headers });
   if (resp.status === 401) {
-    clearAuth();
-    updateUserUI();
+    handle401();
     return null;
   }
   return resp.json();
@@ -60,9 +71,14 @@ async function fetchTasks(page = 1) {
   return data || { tasks: [], page: 1 };
 }
 
-async function renderTaskList(page = 1) {
+// 任务分页状态（"加载更多"用）
+let taskPage = 1;
+let taskHasMore = false;
+
+async function renderTaskList(page = 1, append = false) {
   const container = document.getElementById('taskListContent');
   if (!container) return;
+  taskPage = page;
 
   if (!isLoggedIn()) {
     container.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:13px;">请先<a href="/login" style="color:var(--primary);">登录</a>后查看任务</div>';
@@ -70,9 +86,10 @@ async function renderTaskList(page = 1) {
   }
 
   const data = await fetchTasks(page);
-  const tasks = data.tasks || [];
+  const tasks = (data && data.tasks) || [];
+  taskHasMore = tasks.length >= 20;  // 与 page_size 一致，返回满页视为可能还有更多
 
-  if (tasks.length === 0) {
+  if (tasks.length === 0 && page === 1) {
     container.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:13px;">暂无分析任务</div>';
     return;
   }
@@ -82,8 +99,10 @@ async function renderTaskList(page = 1) {
     failed: '❌ 失败',
     running: '⏳ 进行中',
     pending: '📋 等待中',
+    terminated: '⏹ 已终止',
   };
 
+  const fragment = document.createElement('div');
   let html = '';
   for (const t of tasks) {
     const statusLabel = STATUS_LABELS[t.status] || `📋 ${t.status}`;
@@ -106,18 +125,68 @@ async function renderTaskList(page = 1) {
       html += `<div style="color:var(--danger);font-size:12px;margin-top:4px;">${escapeHtml(t.error_message)}</div>`;
     }
 
-    // 操作按钮
-    const tokenParam = getToken() ? `?token=${encodeURIComponent(getToken())}` : '';
+    // 操作按钮（下载走 blob，token 经 Authorization header，不进 URL 历史）
     html += '<div style="margin-top:6px;display:flex;gap:6px;align-items:center;">';
     if (t.status === 'completed') {
-      html += `<a href="/api/tasks/${t.id}/download/md${tokenParam}" class="btn btn-outline" style="padding:3px 10px;font-size:12px;text-decoration:none;">📥 MD</a>
-        <a href="/api/tasks/${t.id}/download/pdf${tokenParam}" class="btn btn-outline" style="padding:3px 10px;font-size:12px;text-decoration:none;">📥 PDF</a>`;
+      html += `<button onclick="downloadTaskReport('${t.id}','md')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📥 MD</button>
+        <button onclick="downloadTaskReport('${t.id}','pdf')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📥 PDF</button>`;
     }
     // 所有任务均可删除（包括进行中卡住的任务）
     html += `<button onclick="deleteTask('${t.id}')" style="margin-left:auto;background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:12px;padding:2px 6px;" title="删除">🗑️</button>`;
     html += '</div></div>';
   }
-  container.innerHTML = html;
+  fragment.innerHTML = html;
+  if (append) {
+    // 翻页：移除旧的"加载更多"后追加新任务
+    const oldMore = document.getElementById('loadMoreTasks');
+    if (oldMore) oldMore.remove();
+    while (fragment.firstChild) container.appendChild(fragment.firstChild);
+  } else {
+    container.innerHTML = '';
+    while (fragment.firstChild) container.appendChild(fragment.firstChild);
+  }
+
+  // "加载更多"入口
+  let moreBtn = document.getElementById('loadMoreTasks');
+  if (taskHasMore) {
+    if (!moreBtn) {
+      moreBtn = document.createElement('button');
+      moreBtn.id = 'loadMoreTasks';
+      moreBtn.className = 'btn btn-outline btn-block';
+      moreBtn.style.marginTop = '4px';
+      moreBtn.textContent = '加载更多';
+      container.appendChild(moreBtn);
+    }
+    moreBtn.onclick = () => renderTaskList(taskPage + 1, true);
+    moreBtn.style.display = 'block';
+  } else if (moreBtn) {
+    moreBtn.style.display = 'none';
+  }
+}
+
+// 报告 blob 下载：token 走 Authorization header，不进浏览器历史
+async function downloadTaskReport(taskId, fmt) {
+  const token = getToken();
+  try {
+    const resp = await fetch(`/api/tasks/${taskId}/download/${fmt}`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    // 从 Content-Disposition 解析服务端文件名
+    const cd = resp.headers.get('content-disposition') || '';
+    const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? decodeURIComponent(m[1]) : `report.${fmt}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+  } catch (e) {
+    console.error('[download] 下载失败:', e);
+    alert('报告下载失败，请稍后重试');
+  }
 }
 
 function escapeHtml(str) {
@@ -157,7 +226,21 @@ function updateUserUI() {
 }
 
 function doLogout() {
+  // 完整清理：停轮询、清凭据与会话、复位侧边栏与输入区
+  stopTaskPolling();
   clearAuth();
+  sessionStorage.removeItem('agent_session_id');
+  if (typeof resetSidebar === 'function') resetSidebar();
+  if (typeof STATE !== 'undefined') {
+    STATE.overviewData = null;
+    STATE.pendingDecision = null;
+    STATE.isProcessing = false;
+    STATE.sessionId = null;
+  }
+  const input = document.getElementById('inputBox');
+  if (input) input.disabled = false;
+  const send = document.getElementById('sendBtn');
+  if (send) send.disabled = false;
   updateUserUI();
 }
 
@@ -169,7 +252,7 @@ function startTaskPolling(intervalMs = 5000) {
   stopTaskPolling();
   if (!isLoggedIn()) return;
   pollTimer = setInterval(() => {
-    renderTaskList();
+    renderTaskList(1);
   }, intervalMs);
 }
 
@@ -179,6 +262,35 @@ function stopTaskPolling() {
     pollTimer = null;
   }
 }
+
+// 页面不可见时暂停轮询，回到前台立即刷新并恢复
+document.addEventListener('visibilitychange', () => {
+  if (document.getElementById('taskListContent') === null) return;
+  if (document.hidden) {
+    stopTaskPolling();
+  } else if (isLoggedIn()) {
+    renderTaskList(1);
+    startTaskPolling(8000);
+  }
+});
+
+// 多标签页同步：token 变化（登录/登出）时同步本页状态
+window.addEventListener('storage', (e) => {
+  if (e.key !== TOKEN_KEY) return;
+  updateUserUI();
+  if (!e.newValue) {
+    // 其他标签页已登出：本页同步登出态
+    stopTaskPolling();
+    if (typeof resetSidebar === 'function') resetSidebar();
+    const input = document.getElementById('inputBox');
+    if (input) input.disabled = false;
+    const send = document.getElementById('sendBtn');
+    if (send) send.disabled = false;
+  } else if (document.getElementById('taskListContent')) {
+    renderTaskList(1);
+    startTaskPolling(8000);
+  }
+});
 
 // ==================== 初始化 ====================
 

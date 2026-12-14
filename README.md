@@ -197,6 +197,8 @@ SSE 事件（`event: <名称>` + `data: <json>`）：
 token         {"content": "..."}                  // 流式 token
 done          {"intent": "product_analysis"}      // 流式结束
 status        {"content": "正在采集..."}           // 状态提示
+stage         {"step": "params|collect|analyze|review|overview|report"}   // 阶段推进（驱动进度条）
+dimension     {"dimension": "配色", "status": "done|failed", "index": 3, "total": 12}  // 维度级进度
 overview      {"data": {...}}                     // 分析概览
 report_ready  {"markdown_url": "...", "pdf_url": "..."}
 task_status   {"task_id": "...", "status": "..."}
@@ -219,7 +221,6 @@ cross-agent/
 │   │
 │   ├── models/               # 数据模型
 │   │   ├── enums.py          # 平台/维度/时间/状态 枚举
-│   │   ├── schemas.py        # Pydantic 模型（Product, AnalysisParams 等）
 │   │   └── state.py          # AgentState TypedDict
 │   │
 │   ├── llm/                  # LLM 客户端（自动降级）
