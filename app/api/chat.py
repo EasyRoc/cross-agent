@@ -189,7 +189,7 @@ async def _chat_stream(content: str, session_id: str, token: str):
 
             elif name == "quality_review":
                 _update_task_progress(current_task_id, "质量审核")
-                review = upd.get("_quality_review", {})
+                review = upd.get("quality_review", {})
                 score = review.get("score", 80)
                 passed = review.get("passed", True)
                 if passed:

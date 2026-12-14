@@ -41,6 +41,7 @@ class AgentState(TypedDict):
     # ========== 数据 ==========
     raw_data: list[dict]          # 原始采集数据列表（Product 的字典形式）
     analysis_results: dict        # 各维度分析结果 {维度名: 分析文本}
+    quality_review: dict          # 最近一次质量审核结果（passed/score/issues 等）
 
     # ========== 输出 ==========
     overview: Optional[dict]      # 分析概览（展示给用户确认）
@@ -62,6 +63,7 @@ INITIAL_STATE: AgentState = {
     "feedback": "",                # 无反馈
     "raw_data": [],                # 无数据
     "analysis_results": {},        # 无分析结果
+    "quality_review": {},          # 无审核结果
     "overview": None,              # 无概览
     "final_report": "",            # 无报告
     "report_filename": "",         # 无名

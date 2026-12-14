@@ -34,7 +34,8 @@ async def quality_review_node(state: dict) -> dict:
 
     Returns:
         更新后的状态子集：
-        - _quality_review: 审核结果（passed/score/issues 等）
+        - quality_review: 审核结果（passed/score/issues 等，须为 AgentState 已定义字段，
+          否则 LangGraph 会按 schema 丢弃）
         - status: overview_generated（通过或达重试上限时）或 pending（需要改进）
         - quality_iteration: 未通过时的累计重试计数
     """
@@ -81,7 +82,7 @@ async def quality_review_node(state: dict) -> dict:
 
     if review.get("passed", True):
         return {
-            "_quality_review": review,
+            "quality_review": review,
             "status": "overview_generated",
         }
 
@@ -94,7 +95,7 @@ async def quality_review_node(state: dict) -> dict:
         )
         review["forced"] = True
         return {
-            "_quality_review": review,
+            "quality_review": review,
             "status": "overview_generated",
             "quality_iteration": quality_iteration,
         }
@@ -102,7 +103,7 @@ async def quality_review_node(state: dict) -> dict:
     logger.info("质量审核未通过（第 %d/%d 次），返回重新采集",
                  quality_iteration, settings.max_quality_retries)
     return {
-        "_quality_review": review,
+        "quality_review": review,
         "status": "pending",
         "quality_iteration": quality_iteration,
     }
