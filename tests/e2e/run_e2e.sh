@@ -82,10 +82,11 @@ else
 fi
 
 echo "=== [3/4] 重启恢复场景：停在决策点 → 杀进程 → 重启 → 续决策 ==="
-if E2E_BASE_URL="$BASE_URL" "$PY" "$SCRIPT_DIR/restart_phase_a.py"; then
+# 上下文文件指向本次隔离工作目录，多实例并行互不干扰
+if E2E_BASE_URL="$BASE_URL" E2E_CTX_FILE="$WORK_DIR/restart_ctx.json" "$PY" "$SCRIPT_DIR/restart_phase_a.py"; then
   stop_app
   start_app
-  if E2E_BASE_URL="$BASE_URL" "$PY" "$SCRIPT_DIR/restart_phase_b.py"; then
+  if E2E_BASE_URL="$BASE_URL" E2E_CTX_FILE="$WORK_DIR/restart_ctx.json" "$PY" "$SCRIPT_DIR/restart_phase_b.py"; then
     echo "--- 重启恢复通过 ---"
   else
     echo "--- 重启恢复 Phase B 失败 ---"

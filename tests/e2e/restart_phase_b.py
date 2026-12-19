@@ -1,10 +1,14 @@
 """重启恢复测试 — Phase B：服务重启后验证 checkpoint 恢复并完成决策"""
 import httpx
 import json
-
 import os
+import tempfile
 
 BASE = os.environ.get("E2E_BASE_URL", "http://127.0.0.1:8123")
+# 与 Phase A 一致：默认系统临时目录，可用 E2E_CTX_FILE 覆盖
+CTX_FILE = os.environ.get(
+    "E2E_CTX_FILE", os.path.join(tempfile.gettempdir(), "crossagent_e2e_restart_ctx.json")
+)
 results = []
 
 
@@ -14,7 +18,7 @@ def check(name, cond, extra=""):
     print(tag + name + (f" | {extra}" if (extra and not cond) else ""))
 
 
-ctx = json.load(open("/tmp/crossagent_e2e/restart_ctx.json"))
+ctx = json.load(open(CTX_FILE))
 token, sid = ctx["token"], ctx["session_id"]
 headers = {"Authorization": f"Bearer {token}"}
 c = httpx.Client(base_url=BASE, timeout=60)

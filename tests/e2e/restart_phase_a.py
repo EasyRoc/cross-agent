@@ -1,10 +1,14 @@
 """重启恢复测试 — Phase A：注册用户、发起分析、停在决策点、验证会话端点"""
 import httpx
 import json
-
 import os
+import tempfile
 
 BASE = os.environ.get("E2E_BASE_URL", "http://127.0.0.1:8123")
+# 阶段间上下文文件：默认系统临时目录，可用 E2E_CTX_FILE 覆盖（run_e2e.sh 指向隔离工作目录）
+CTX_FILE = os.environ.get(
+    "E2E_CTX_FILE", os.path.join(tempfile.gettempdir(), "crossagent_e2e_restart_ctx.json")
+)
 results = []
 
 
@@ -54,6 +58,5 @@ check("Phase A: task_id 非空", bool(d.get("task_id")))
 r = c.get(f"/api/chat/session/{sid}")
 check("Phase A: 未鉴权返回 401", r.status_code == 401, f"status={r.status_code}")
 
-json.dump({"token": token, "session_id": sid},
-          open("/tmp/crossagent_e2e/restart_ctx.json", "w"))
+json.dump({"token": token, "session_id": sid}, open(CTX_FILE, "w"))
 print(f"PHASE A DONE: {sum(results)}/{len(results)}")
