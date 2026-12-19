@@ -12,12 +12,14 @@
   GET  /api/tasks/{id}       — 任务详情（需鉴权）
   GET  /api/tasks/{id}/download/md   — 下载 Markdown 报告（需鉴权）
   GET  /api/tasks/{id}/download/pdf  — 下载 PDF 报告（需鉴权）
+  GET  /api/tasks/{id}/download/zip  — 报告打包下载：md + 图表 + PDF（需鉴权）
 """
 
 import asyncio
 from pathlib import Path
+from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Header, Depends, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from app.auth import register_user, login_user, get_user_by_token
@@ -140,7 +142,7 @@ async def delete_task(task_id: str, user: dict = Depends(require_user)):
 
 @router.get("/tasks/{task_id}/download/{fmt}")
 async def download_report(task_id: str, fmt: str, token: str = Query(""), user: dict = Depends(require_user)):
-    """下载任务报告文件（md 或 pdf），支持 Authorization header 或 ?token= 查询参数"""
+    """下载任务报告文件（md / pdf / zip 打包），支持 Authorization header 或 ?token= 查询参数"""
     manager = TaskManager()
     task = await asyncio.to_thread(manager.get_task, task_id)
     if not task:
@@ -154,8 +156,10 @@ async def download_report(task_id: str, fmt: str, token: str = Query(""), user: 
         path = task.get("report_md_path", "")
     elif fmt == "pdf":
         path = task.get("report_pdf_path", "")
+    elif fmt == "zip":
+        return await _download_report_zip(task)
     else:
-        raise HTTPException(status_code=400, detail="不支持的文件格式，仅支持 md/pdf")
+        raise HTTPException(status_code=400, detail="不支持的文件格式，仅支持 md/pdf/zip")
 
     if not path or not Path(path).exists():
         raise HTTPException(status_code=404, detail="报告文件不存在")
@@ -163,3 +167,48 @@ async def download_report(task_id: str, fmt: str, token: str = Query(""), user: 
     filepath = Path(path)
     media_type = "application/octet-stream" if fmt == "pdf" else "text/markdown"
     return FileResponse(path=str(filepath), filename=filepath.name, media_type=media_type)
+
+
+def _build_report_zip(md_path: str, pdf_path: str, chart_paths: list[str]) -> bytes:
+    """把报告 md / pdf / 图表 PNG 打包为 zip 字节流（同步 I/O，调用方 to_thread）"""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for filepath in [md_path, pdf_path, *chart_paths]:
+            if filepath and Path(filepath).exists():
+                zf.write(filepath, arcname=Path(filepath).name)
+    return buf.getvalue()
+
+
+async def _download_report_zip(task: dict):
+    """报告打包下载：md + 图表 PNG（+ PDF），一次拿走完整可本地阅读的报告"""
+    md_path = task.get("report_md_path", "")
+    if not md_path or not Path(md_path).exists():
+        raise HTTPException(status_code=404, detail="报告文件不存在")
+
+    md_stem = Path(md_path).stem
+    # 图表文件名由报告文件名派生（{stem}_chart_*.png），与 md 同目录
+    report_dir = Path(md_path).parent
+    chart_paths = sorted(str(p) for p in report_dir.glob(f"{md_stem}_chart_*.png"))
+
+    pdf_path = task.get("report_pdf_path", "")
+    payload = await asyncio.to_thread(_build_report_zip, md_path, pdf_path, chart_paths)
+    zip_name = f"{md_stem}.zip"
+    # HTTP 头仅支持 latin-1：中文文件名用 RFC 5987 filename* 编码，ASCII 部分作回退
+    ascii_stem = "".join(
+        ch for ch in md_stem if ch.isascii() and (ch.isalnum() or ch in "-_ .")
+    ).strip() or "report"
+    logger.info("报告打包下载: task=%s, md+图表%d张+pdf=%s", task["id"],
+                len(chart_paths), "有" if pdf_path else "无")
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_stem}.zip"; '
+                f"filename*=UTF-8''{quote(zip_name)}"
+            )
+        },
+    )

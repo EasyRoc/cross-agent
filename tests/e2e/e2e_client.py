@@ -191,6 +191,26 @@ def main():
               f"refs={chart_refs}, on_disk={sorted(on_disk)[:5]}")
     r = c.get(BASE + "/download/..%2F..%2Fapp%2Fconfig.py")
     check("旧版下载端点拒绝路径穿越", r.status_code == 404, f"got {r.status_code}")
+
+    # ===== 9.6 报告打包下载：zip 内含 md + 图表（PDF 未安装时为空） =====
+    zip_url = rp.get("markdown_url", "").replace("/download/md", "/download/zip")
+    r = c.get(BASE + zip_url)
+    zip_ok = r.status_code == 200 and r.content[:2] == b"PK"
+    check("报告打包下载返回 200 且为合法 zip", zip_ok,
+          f"status={r.status_code}, magic={r.content[:2]!r}")
+    if zip_ok:
+        import io
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+            names = zf.namelist()
+        check("zip 内含 1 个 md + >=2 个图表 PNG",
+              sum(n.endswith(".md") for n in names) == 1
+              and sum(n.endswith(".png") for n in names) >= 2,
+              f"names={sorted(names)[:6]}")
+    zip_auth_url = zip_url.split("?")[0]
+    r = c.get(BASE + zip_auth_url, headers={"Authorization": "Bearer bad-token"})
+    check("zip 下载拒绝无效 token", r.status_code == 401, f"got {r.status_code}")
+
     r = c.get(BASE + f"/api/tasks/{task_id}/download/md?token=bad-token")
     check("任务下载拒绝无效 token", r.status_code == 401, f"got {r.status_code}")
     r = c.get(BASE + f"/api/tasks/{task_id}/download/md",

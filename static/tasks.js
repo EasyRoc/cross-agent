@@ -129,7 +129,8 @@ async function renderTaskList(page = 1, append = false) {
     html += '<div style="margin-top:6px;display:flex;gap:6px;align-items:center;">';
     if (t.status === 'completed') {
       html += `<button onclick="downloadTaskReport('${t.id}','md')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📥 MD</button>
-        <button onclick="downloadTaskReport('${t.id}','pdf')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📥 PDF</button>`;
+        <button onclick="downloadTaskReport('${t.id}','pdf')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📥 PDF</button>
+        <button onclick="downloadTaskReport('${t.id}','zip')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📦 ZIP</button>`;
     }
     // 所有任务均可删除（包括进行中卡住的任务）
     html += `<button onclick="deleteTask('${t.id}')" style="margin-left:auto;background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:12px;padding:2px 6px;" title="删除">🗑️</button>`;
@@ -173,9 +174,10 @@ async function downloadTaskReport(taskId, fmt) {
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const blob = await resp.blob();
-    // 从 Content-Disposition 解析服务端文件名
+    // 从 Content-Disposition 解析服务端文件名（优先 RFC 5987 filename*，支持中文名）
     const cd = resp.headers.get('content-disposition') || '';
-    const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i)
+      || cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = m ? decodeURIComponent(m[1]) : `report.${fmt}`;

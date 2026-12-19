@@ -637,6 +637,9 @@ function showReportPanel(data) {
     mdName: data.markdown_filename || 'report.md',
     pdf: data.pdf_url || '',
     pdfName: data.pdf_filename || 'report.pdf',
+    // zip 打包地址由 md 地址派生（/download/md → /download/zip）
+    zip: (data.markdown_url || '').replace('/download/md', '/download/zip'),
+    zipName: (data.markdown_filename || 'report.md').replace(/\.md$/, '.zip'),
   };
   const mdBtn = document.getElementById('downloadMd');
   mdBtn.href = data.markdown_url || '#';
@@ -649,6 +652,12 @@ function showReportPanel(data) {
   } else {
     // PDF 生成失败时隐藏下载入口，避免给出死链接
     pdfBtn.style.display = 'none';
+  }
+  // zip 打包含 md + 全部图表，始终可用
+  const zipBtn = document.getElementById('downloadZip');
+  if (zipBtn) {
+    zipBtn.style.display = '';
+    zipBtn.onclick = () => blobDownload(STATE.reportUrls.zip, STATE.reportUrls.zipName);
   }
 
   addMessage('✅ 报告已生成，请在右侧下载。', 'system');

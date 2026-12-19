@@ -12,7 +12,7 @@
 | **多源数据采集** | RAG（Milvus 混合检索）+ Tavily 网络检索 + LLM 兜底生成 |
 | **12 维分析** | 爆款/配色/价格带/品类/材质/风格/人群/购买动机/痛点/使用场景/购买路径/生命周期 |
 | **并行分析** | 12 个维度通过 `asyncio.gather` 并行调用 LLM，秒级完成 |
-| **报告生成** | 固定模板的 Markdown 报告，支持 PDF 导出 |
+| **报告生成** | 固定模板的 Markdown 报告，支持 PDF 导出与 ZIP 打包（md + 图表） |
 | **Human-in-the-Loop** | 生成概览 → 用户确认/反馈 → 迭代改进 → 输出终稿 |
 | **流式输出** | LLM 推理结果逐 token 推送到前端，实时展示 |
 | **记忆管理** | 短期记忆（滑动窗口 20 轮），摘要记忆规划中 |
@@ -180,7 +180,7 @@ APP_PORT=8000
 | `/api/me` | GET | 当前用户信息（需鉴权） |
 | `/api/memory` | GET | 长期记忆摘要：偏好/分析历史/反馈历史（需鉴权） |
 | `/api/tasks` · `/api/tasks/{id}` | GET | 任务列表 / 详情（需鉴权） |
-| `/api/tasks/{id}/download/md` · `/pdf` | GET | 报告下载（需鉴权，支持 `?token=` 参数） |
+| `/api/tasks/{id}/download/md` · `/pdf` · `/zip` | GET | 报告下载 / 打包下载 md+图表+PDF（需鉴权，支持 `?token=` 参数） |
 
 请求体示例：
 
