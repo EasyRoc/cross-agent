@@ -126,6 +126,15 @@ class TaskManager:
             ).fetchone()
             return row is not None
 
+    def get_active_task(self, user_id: str) -> dict | None:
+        """获取用户当前唯一的活跃任务（pending/running，唯一索引保证至多一条）"""
+        with _conn_lock:
+            row = self._conn().execute(
+                "SELECT * FROM tasks WHERE user_id=? AND status IN ('pending', 'running')",
+                (user_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
     def create_task(self, user_id: str, product_name: str) -> str:
         """创建新任务
 

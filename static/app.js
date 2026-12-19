@@ -291,6 +291,25 @@ function handleMessage(msg) {
       }
       break;
 
+    case 'terminated':
+      // 图侧自动终止（如 reject 达最大迭代上限）：任务已同步为 terminated，
+      // 复位侧边栏与输入区，与 decide 终止流结束的收尾保持一致
+      removeTyping();
+      hideStopButton();
+      if (STATE.currentStreamMsg) {
+        STATE.currentStreamMsg.classList.remove('streaming');
+        STATE.currentStreamMsg = null;
+      }
+      STATE.pendingDecision = null;
+      setDecisionBusy(false);
+      resetSidebar();
+      setProcessing(false);
+      addMessage('⏹ ' + (msg.content || '分析已终止'), 'system');
+      document.getElementById('inputBox').disabled = false;
+      document.getElementById('sendBtn').disabled = false;
+      document.getElementById('inputBox').focus();
+      break;
+
     case 'task_list':
       // 任务列表数据（由 tasks.js 处理）
       break;
@@ -447,6 +466,10 @@ async function terminateRunningAnalysis() {
   } catch (e) {
     console.warn('[terminate] 终止请求失败:', e);
   }
+  // 终止即放弃该会话：服务端已删除该会话 checkpoint，轮转新 sessionId
+  // 避免后续请求与已清理的会话状态产生交集
+  STATE.sessionId = Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 6);
+  sessionStorage.setItem('agent_session_id', STATE.sessionId);
   addMessage('分析已终止，可以输入新请求。', 'system');
   input.focus();
 }

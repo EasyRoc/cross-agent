@@ -49,6 +49,33 @@ def texts_of(events, ev):
     return [d.get("content", "") for e, d in events if e == ev]
 
 
+def partial_sse(path, body, token=None, max_events=2, timeout=60):
+    """发起 SSE 请求，读取少量事件后主动断开连接（模拟用户中途关闭页面）。
+
+    服务端感知断连后取消图执行，checkpoint 停留在最后完成的节点（next 非空）。
+    """
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    events = []
+    with httpx.stream("POST", BASE + path, json=body, headers=headers,
+                      timeout=httpx.Timeout(timeout, connect=10)) as r:
+        event = None
+        for line in r.iter_lines():
+            if line.startswith("event: "):
+                event = line[7:].strip()
+            elif line.startswith("data: ") and event:
+                try:
+                    data = json.loads(line[6:])
+                except Exception:
+                    data = {"raw": line[6:]}
+                events.append((event, data))
+                event = None
+                if len(events) >= max_events:
+                    break
+    return events
+
+
 def main():
     c = httpx.Client(timeout=30)
 
@@ -248,6 +275,83 @@ def main():
                   {"content": "你好", "session_id": "e2e_a2"}, token=token_a)
     check("终止后会话可继续普通对话",
           any(e == "done" and d.get("intent") == "normal_chat" for e, d in ev), str(ev))
+
+    # ===== 13. 等待决策时同会话再发分析：守卫前置，不产生孤儿任务 =====
+    ev = sse_post("/api/chat",
+                  {"content": "母婴用品购买动机分析", "session_id": "e2e_a3"}, token=token_a)
+    check("第三次分析：返回概览（进入等待决策）",
+          any(e == "overview" for e, d in ev), str(ev))
+    ev = sse_post("/api/chat",
+                  {"content": "夏季女装价格带与风格分析", "session_id": "e2e_a3"}, token=token_a)
+    check("等待决策时再发分析被拦截（不创建新任务）",
+          any(e == "error" and "尚未完成" in d.get("content", "") for e, d in ev), str(ev))
+    r = c.get(BASE + "/api/tasks", headers={"Authorization": f"Bearer {token_a}"})
+    tasks = r.json().get("tasks", [])
+    running_cnt = sum(1 for t in tasks if t.get("status") == "running")
+    check("被拦截后无孤儿 running 任务（仅第三次分析一条）",
+          running_cnt == 1, f"tasks={[t.get('status') for t in tasks]}")
+    # 清理：REST 硬终止第三次分析，任务应变 terminated
+    r = c.post(BASE + "/api/chat/terminate", json={"session_id": "e2e_a3"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("REST 终止返回 terminated", r.status_code == 200 and r.json().get("status") == "terminated",
+          r.text)
+    r = c.get(BASE + "/api/tasks", headers={"Authorization": f"Bearer {token_a}"})
+    t3 = next((t for t in r.json().get("tasks", []) if t.get("status") == "terminated"), None)
+    check("REST 终止后任务状态为 terminated", t3 is not None, r.text[:300])
+
+    # ===== 14. 分析进行中客户端断连 → REST 硬终止 → 同会话可立即重新分析 =====
+    ev = partial_sse("/api/chat",
+                     {"content": "宠物食品市场分析", "session_id": "e2e_a4"},
+                     token=token_a, max_events=2)
+    check("第四次分析：断连前收到阶段事件", len(ev) >= 1, str(ev))
+    import time
+    time.sleep(1.5)  # 留给服务端感知断连并取消图执行
+    r = c.post(BASE + "/api/chat/terminate", json={"session_id": "e2e_a4"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("中断流的会话可被 REST 终止", r.status_code == 200, r.text)
+    ev = sse_post("/api/chat",
+                  {"content": "宠物食品市场分析", "session_id": "e2e_a4"}, token=token_a)
+    check("硬终止后同会话可重新分析到概览（checkpoint 已清理）",
+          any(e == "overview" for e, d in ev), str(ev))
+    r = c.post(BASE + "/api/chat/terminate", json={"session_id": "e2e_a4"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("重新分析后清理会话", r.status_code == 200, r.text)
+
+    # ===== 15. 连续 reject 达最大迭代：图侧自动终止有显式收尾 =====
+    ev = sse_post("/api/chat",
+                  {"content": "蓝牙耳机竞品分析", "session_id": "e2e_a5"}, token=token_a)
+    check("第五次分析：返回概览", any(e == "overview" for e, d in ev), str(ev))
+    got_terminated = False
+    for i in range(3):
+        ev = sse_post("/api/chat/decide",
+                      {"session_id": "e2e_a5", "action": "reject",
+                       "feedback": f"第{i + 1}次反馈：请补充价格带数据"},
+                      token=token_a)
+        if any(e == "terminated" for e, d in ev):
+            got_terminated = True
+            check("第 3 次 reject 流内无错误", not any(e == "error" for e, d in ev), str(ev))
+            break
+        check(f"第 {i + 1} 次 reject 重新回到概览",
+              any(e == "overview" for e, d in ev), str(ev))
+    check("连续 reject 达上限收到 terminated 事件", got_terminated)
+    r = c.get(BASE + "/api/tasks", headers={"Authorization": f"Bearer {token_a}"})
+    t5 = next((t for t in r.json().get("tasks", [])
+               if t.get("product_name", "").startswith("蓝牙耳机竞品分析")), None)
+    check("达上限自动终止后任务状态为 terminated",
+          t5 is not None and t5.get("status") == "terminated", str(t5))
+
+    # ===== 16. completed 终态保护：terminate 不可改写已完成任务 =====
+    r = c.post(BASE + "/api/chat/terminate", json={"session_id": "e2e_a1"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("对已完成会话调 terminate 返回 200", r.status_code == 200, r.text)
+    r = c.get(BASE + "/api/tasks", headers={"Authorization": f"Bearer {token_a}"})
+    t1 = next((t for t in r.json().get("tasks", []) if t.get("id") == task_id), None)
+    check("completed 任务状态未被 terminate 改写",
+          t1 is not None and t1.get("status") == "completed", str(t1))
+    r = c.get(BASE + f"/api/tasks/{task_id}/download/md",
+              headers={"Authorization": f"Bearer {token_a}"})
+    check("completed 任务报告仍可下载", r.status_code == 200 and r.text.startswith("# 男式衬衫"),
+          f"status={r.status_code}")
 
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]

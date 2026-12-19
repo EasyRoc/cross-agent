@@ -174,7 +174,7 @@ APP_PORT=8000
 |------|------|------|
 | `/api/chat` | POST | 发送消息 / 发起分析，SSE 流式返回 |
 | `/api/chat/decide` | POST | 概览决策（confirm/reject/terminate），SSE 流式返回 |
-| `/api/chat/terminate` | POST | 终止当前分析 |
+| `/api/chat/terminate` | POST | 硬终止当前分析：清理会话 checkpoint，仅 pending/running 任务标记 terminated |
 | `/api/chat/session/{session_id}` | GET | 查询会话状态（刷新/重启后恢复决策界面，需鉴权） |
 | `/api/register` · `/api/login` | POST | 用户注册 / 登录（返回 JWT） |
 | `/api/me` | GET | 当前用户信息（需鉴权） |
@@ -202,6 +202,7 @@ stage         {"step": "params|collect|analyze|review|overview|report"}   // 阶
 dimension     {"dimension": "配色", "status": "done|failed", "index": 3, "total": 12}  // 维度级进度
 overview      {"data": {...}}                     // 分析概览
 report_ready  {"markdown_url": "...", "pdf_url": "..."}
+terminated    {"content": "..."}                  // 图侧自动终止（如 reject 达最大迭代），任务已标记 terminated
 task_status   {"task_id": "...", "status": "..."}
 error         {"content": "..."}                  // 错误
 ```

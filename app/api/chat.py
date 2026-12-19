@@ -159,6 +159,23 @@ async def _chat_stream(content: str, session_id: str, token: str):
     state["intent_confidence"] = confidence
     state["user_id"] = current_user["id"]
 
+    # 检查是否已有中断中的图（同一个 session_id 发来第二条消息）。
+    # 守卫必须前置到任务创建之前：否则守卫触发后任务永久停留在 running，
+    # 会被"每用户单活跃任务"唯一索引锁死该用户的所有后续分析。
+    graph = await get_analysis_graph()
+    config = {"configurable": {"thread_id": session_id}}
+    try:
+        snapshot = await graph.aget_state(config)
+        if snapshot and snapshot.next:
+            yield _sse("error", {"content": "当前分析尚未完成，请先决策或终止"})
+            return
+    except ValueError:
+        pass  # 新会话，无已有 checkpoint
+    except Exception as e:
+        logger.error("读取会话状态失败: %s", e, exc_info=True)
+        yield _sse("error", {"content": "会话状态读取失败，请稍后重试"})
+        return
+
     # 创建任务（状态机：pending → running 在分析真正开始时设置）
     current_task_id = None
     try:
@@ -178,17 +195,6 @@ async def _chat_stream(content: str, session_id: str, token: str):
     except RuntimeError as e:
         yield _sse("error", {"content": str(e)})
         return
-
-    # 检查是否已有中断中的图（同一个 session_id 发来第二条消息）
-    graph = await get_analysis_graph()
-    config = {"configurable": {"thread_id": session_id}}
-    try:
-        snapshot = await graph.aget_state(config)
-        if snapshot and snapshot.next:
-            yield _sse("error", {"content": "当前分析尚未完成，请先决策或终止"})
-            return
-    except ValueError:
-        pass  # 新会话，无已有 checkpoint
 
     yield _sse("status", {"content": "正在分析请求参数并采集数据..."})
 
@@ -321,6 +327,10 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                 logger.warning("保存反馈历史失败: %s", e)
 
     try:
+        # 终局事件标记：概览（等待下一轮决策）/ 报告就绪 / 错误 任一即算有了明确结局。
+        # 图经 terminated 路由（reject 达最大迭代、非法 action）直接到 END，
+        # 不产生任何更新事件——必须兜底收尾，否则任务永久 running、前端永久挂起。
+        saw_terminal = False
         async for mode, chunk in graph.astream(Command(resume=resume_data), config, stream_mode=["updates", "custom"]):
             # 自定义事件：维度级进度（reject 重新分析时也会经过 analyzer）
             if mode == "custom":
@@ -343,6 +353,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                 yield _sse("stage", {"step": "overview"})
                 overview = upd.get("overview", {})
                 if overview:
+                    saw_terminal = True
                     yield _sse("overview", {"data": overview})
 
             elif name == "final_report_generator":
@@ -352,6 +363,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                 report_filename = upd.get("report_filename", "report")
 
                 if not report_content:
+                    saw_terminal = True
                     yield _sse("error", {"content": "报告内容为空"})
                     continue
 
@@ -391,6 +403,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                             error_message=f"报告文件保存失败: {e}",
                         )
                         yield _sse("error", {"content": "报告文件保存失败，请稍后在任务列表重试"})
+                        saw_terminal = True
                         continue
 
                     await asyncio.to_thread(
@@ -408,6 +421,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                         "progress": "报告已生成",
                     })
 
+                    saw_terminal = True
                     report_payload = {
                         "markdown_url": f"/api/tasks/{current_task_id}/download/md{download_token_prefix}",
                         "markdown_filename": md_user_path.name,
@@ -422,6 +436,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                     # 匿名用户（遗留路径）：使用通用下载目录
                     logger.info("报告已生成: md=%s, pdf=%s",
                                  Path(md_path).name, pdf_path or "无")
+                    saw_terminal = True
                     payload = {
                         "markdown_url": f"/download/{Path(md_path).name}",
                         "markdown_filename": Path(md_path).name,
@@ -432,6 +447,18 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                             "pdf_filename": Path(pdf_path).name,
                         })
                     yield _sse("report_ready", payload)
+
+        # 兜底：流正常结束但没有任何终局事件 → 图走了 terminated 路由到 END
+        # （reject 达最大迭代上限 / 非法 action）。显式同步任务状态并通知前端，
+        # 避免任务永久 running、前端永久挂起。
+        if not saw_terminal:
+            logger.info("决策后图自然终止（未产生终局事件）: session=%s", session_id)
+            if current_task_id:
+                await asyncio.to_thread(
+                    TaskManager().update_task,
+                    current_task_id, status=TaskManager.STATUS_TERMINATED,
+                )
+            yield _sse("terminated", {"content": "已达最大迭代轮次，分析已终止"})
 
     except Exception as e:
         logger.error("决策流程出错: %s", e, exc_info=True)
@@ -478,7 +505,16 @@ async def decide(request: DecideRequest, raw_request: Request):
 
 @router.post("/api/chat/terminate")
 async def terminate(request: DecideRequest, raw_request: Request):
-    """终止当前分析（需登录且为会话归属人）。"""
+    """终止当前分析（需登录且为会话归属人）。
+
+    硬终止语义，双锚点清理：
+    - checkpoint 带归属信息 → 校验归属，有残留节点（等待决策的 interrupt 或
+      执行中途的 next）时删除 checkpoint 复位会话；
+    - checkpoint 无归属信息（首节点完成前断连，aget_state 返回空快照）或无
+      checkpoint → 以用户为锚点：每用户至多一条活跃任务（唯一索引保证），
+      直接终止之；空快照不含任何用户数据，删除不构成信息风险；
+    - 仅 pending/running 任务标记 terminated，completed/failed 终态不可改写。
+    """
     token = _resolve_token(raw_request)
     current_user = await asyncio.to_thread(get_user_by_token, token) if token else None
     if not current_user:
@@ -491,25 +527,36 @@ async def terminate(request: DecideRequest, raw_request: Request):
     except ValueError:
         snapshot = None
 
-    if snapshot:
-        owner_id = (snapshot.values or {}).get("user_id", "")
-        if owner_id != current_user["id"]:
-            raise HTTPException(status_code=403, detail="无权操作该会话")
-        if snapshot.next:
-            try:
-                async for _ in graph.astream(Command(resume={"action": "terminate"}), config, stream_mode="updates"):
-                    pass
-            except Exception as e:
-                logger.warning("终止会话 %s 时出错: %s", request.session_id, e)
-        # 同步任务记录状态（terminated 是状态机合法终态，不冒充 failed）
-        task_id = (snapshot.values or {}).get("task_id")
-        if task_id:
-            try:
+    values = (snapshot.values or {}) if snapshot else {}
+    owner_id = values.get("user_id", "")
+    if owner_id and owner_id != current_user["id"]:
+        raise HTTPException(status_code=403, detail="无权操作该会话")
+
+    # 删除残留 checkpoint：有 next（等待决策/中途残留）或快照无归属信息（孤儿
+    # 快照）时清库复位；图已自然结束（next 为空且有归属）时保留会话恢复能力
+    if snapshot and (snapshot.next or not owner_id):
+        try:
+            await graph.checkpointer.adelete_thread(request.session_id)
+        except Exception as e:
+            logger.warning("删除会话 %s 的 checkpoint 失败: %s", request.session_id, e)
+
+    # 任务锚点：优先用 checkpoint 记录的任务；无归属快照/无快照时退化为当前
+    # 用户的唯一活跃任务（兜底覆盖"断连早于首个 checkpoint 落盘"的场景）
+    task_id = values.get("task_id", "")
+    manager = TaskManager()
+    if not task_id:
+        active = await asyncio.to_thread(manager.get_active_task, current_user["id"])
+        task_id = active.get("id", "") if active else ""
+    if task_id:
+        try:
+            task = await asyncio.to_thread(manager.get_task, task_id)
+            if (task and task.get("user_id") == current_user["id"]
+                    and task.get("status") in (TaskManager.STATUS_PENDING, TaskManager.STATUS_RUNNING)):
                 await asyncio.to_thread(
-                    TaskManager().update_task, task_id, status=TaskManager.STATUS_TERMINATED
+                    manager.update_task, task_id, status=TaskManager.STATUS_TERMINATED
                 )
-            except Exception as e:
-                logger.warning("终止任务 %s 状态更新失败: %s", task_id, e)
+        except Exception as e:
+            logger.warning("终止任务 %s 状态更新失败: %s", task_id, e)
     return {"status": "terminated", "content": "分析已终止。"}
 
 
