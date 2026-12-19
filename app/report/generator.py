@@ -77,10 +77,30 @@ class ReportGenerator:
             extensions=["extra", "codehilite", "toc"],
         )
 
+    def _embed_images_as_base64(self, md_content: str) -> str:
+        """将 Markdown 引用的本地图片转为 base64 内联 HTML，使 PDF 自包含
+
+        仅处理 output_dir 内实际存在的相对路径图片（防路径穿越），
+        外部 URL 与不存在的引用原样保留。
+        """
+        import base64
+
+        def replace(match):
+            alt, ref = match.group(1), match.group(2)
+            if re.match(r"^[a-z]+://", ref):
+                return match.group(0)
+            img_path = (self.output_dir / ref).resolve()
+            if not img_path.is_relative_to(self.output_dir.resolve()) or not img_path.is_file():
+                return match.group(0)
+            data = base64.b64encode(img_path.read_bytes()).decode()
+            return f'<img alt="{alt}" src="data:image/png;base64,{data}" style="max-width:100%;">'
+
+        return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", replace, md_content)
+
     def save_pdf(self, md_content: str, filename: str) -> str:
         """将报告保存为 PDF
 
-        流程：Markdown → HTML → 添加样式 → weasyprint 渲染 PDF。
+        流程：Markdown → 本地图片转 base64 → HTML → 添加样式 → weasyprint 渲染 PDF。
 
         Args:
             md_content: Markdown 格式的报告内容
@@ -89,7 +109,7 @@ class ReportGenerator:
         Returns:
             PDF 文件的完整路径；weasyprint 不可用或渲染失败时返回空字符串
         """
-        html_content = self.markdown_to_html(md_content)
+        html_content = self.markdown_to_html(self._embed_images_as_base64(md_content))
 
         # 为 PDF 添加打印样式
         styled_html = f"""<!DOCTYPE html>

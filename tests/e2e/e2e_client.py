@@ -1,11 +1,13 @@
 """E2E 验证脚本：对运行中的 cross-agent 服务做黑盒端到端验证
 
 覆盖：健康检查、注册/登录/鉴权、普通对话流式、商品分析全流程（含质量审核回退）、
-决策越权与未登录拦截、确认→报告下载、PDF 降级语义、路径穿越防护、
-重复决策拦截、终止流程、终止后恢复。
+决策越权与未登录拦截、确认→报告下载（含数据可视化图表）、PDF 降级语义、
+路径穿越防护、重复决策拦截、终止流程、终止后恢复。
 """
 import json
+import re
 import sys
+from pathlib import Path
 
 import httpx
 
@@ -174,6 +176,19 @@ def main():
     check("Markdown 报告可下载且内容正确",
           r.status_code == 200 and r.text.startswith("# 男式衬衫"),
           f"status={r.status_code}, head={r.text[:80]!r}")
+
+    # ===== 9.5 报告图表（数据可视化）：md 内引用 + 图片随报告落盘 =====
+    md_text = r.text if r.status_code == 200 else ""
+    chart_refs = re.findall(r"!\[[^\]]*\]\(([^)]+_chart_[^)]+\.png)\)", md_text)
+    check("报告含图表引用（>=2 张）", len(chart_refs) >= 2, f"refs={chart_refs}")
+    report_dir = os.environ.get("E2E_REPORT_DIR", "")
+    charts_ok = False
+    if report_dir and chart_refs:
+        on_disk = {p.name for d in Path(report_dir).glob("*/")
+                   for p in d.glob("*_chart_*.png")}
+        charts_ok = all(ref in on_disk for ref in chart_refs)
+        check("图表 PNG 已随报告移入用户目录且与 md 引用一致", charts_ok,
+              f"refs={chart_refs}, on_disk={sorted(on_disk)[:5]}")
     r = c.get(BASE + "/download/..%2F..%2Fapp%2Fconfig.py")
     check("旧版下载端点拒绝路径穿越", r.status_code == 404, f"got {r.status_code}")
     r = c.get(BASE + f"/api/tasks/{task_id}/download/md?token=bad-token")

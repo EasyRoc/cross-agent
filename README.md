@@ -277,7 +277,7 @@ cross-agent/
 │   ├── auth.db               # 用户认证库
 │   └── tasks.db              # 任务管理库
 │
-├── reports/                  # 报告输出目录（自动生成）
+├── reports/                  # 报告输出目录（自动生成，含数据可视化图表 PNG）
 ├── .env.example              # 环境变量模板
 ├── pyproject.toml            # 依赖管理
 └── README.md

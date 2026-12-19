@@ -17,6 +17,7 @@ dependencies = [
     "rank-bm25>=0.2.2",
     "weasyprint>=62.0",
     "markdown>=3.6",
+    "matplotlib>=3.8.0",
     "python-dotenv>=1.0.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",

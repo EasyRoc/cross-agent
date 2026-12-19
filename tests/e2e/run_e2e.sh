@@ -18,6 +18,7 @@ WORK_DIR="$(mktemp -d /tmp/crossagent_e2e_run.XXXXXX)"
 MOCK_PORT="${E2E_MOCK_PORT:-9377}"
 APP_PORT="${E2E_APP_PORT:-8123}"
 BASE_URL="http://127.0.0.1:$APP_PORT"
+export E2E_REPORT_DIR="$WORK_DIR/reports"   # 供 e2e_client 校验报告图表文件落盘
 FAILURES=0
 
 cleanup() {

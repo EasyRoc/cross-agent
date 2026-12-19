@@ -10,6 +10,7 @@
 import asyncio
 import json
 from datetime import datetime
+from pathlib import Path
 from app.llm.client import get_llm_client
 from app.config import settings
 from app.agent.prompts import REPORT_PROMPT
@@ -72,6 +73,24 @@ async def final_report_generator_node(state: dict) -> dict:
     # 生成文件名（含时间戳，避免重复）；商品名经消毒，防止路径穿越
     filename = f"{sanitize_filename(product)}_市场分析报告_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     logger.info("报告文件名: %s", filename)
+
+    # 报告图表：从采集数据生成统计图并追加到报告
+    # （matplotlib 为同步 CPU 密集库，按衔接约束放入线程池）
+    chart_files: list[str] = []
+    try:
+        from app.report.charts import generate_charts
+        chart_files = await asyncio.to_thread(generate_charts, raw_data, filename)
+    except Exception as e:
+        logger.warning("图表生成失败（报告不含图表）: %s", e)
+
+    if chart_files:
+        # 相对路径引用：图片与报告文件同目录，PDF 生成时转 base64 内嵌
+        chart_section = "\n\n## 数据可视化\n\n" + "\n\n".join(
+            f"![{Path(name).stem.rsplit('_', 1)[-1]}]({name})"
+            for name in chart_files
+        )
+        report += chart_section
+        logger.info("报告已追加图表小节: %s", chart_files)
 
     # 长期记忆：记录本次分析并沉淀平台/维度偏好（SQLite 写入放入线程池）
     user_id = state.get("user_id", "")

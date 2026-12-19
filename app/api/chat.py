@@ -373,6 +373,15 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                     try:
                         md_user_path = _move_report_file(md_path, user_dir)
                         pdf_user_path = _move_report_file(pdf_path, user_dir) if pdf_path else None
+                        # 图表 PNG 文件名由报告文件名派生，与报告一并移入用户目录
+                        # （best-effort：个别移动失败只影响对应图片显示，不阻塞报告交付）
+                        for chart in Path(settings.report_output_dir).glob(
+                            f"{report_filename}_chart_*.png"
+                        ):
+                            try:
+                                _move_report_file(str(chart), user_dir)
+                            except OSError as e:
+                                logger.warning("报告图表移动失败: %s", e)
                     except OSError as e:
                         logger.error("报告文件移动失败: %s", e, exc_info=True)
                         await asyncio.to_thread(
