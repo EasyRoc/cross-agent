@@ -13,6 +13,7 @@
 
 import asyncio
 import json
+import re
 from app.llm.client import get_llm_client
 from app.config import settings
 from app.agent.prompts import INTENT_PROMPT, PARAMS_EXTRACT_PROMPT
@@ -20,6 +21,50 @@ from app.models.enums import Platform, Dimension, ALL_DIMENSIONS
 from app.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _normalize_params(params: dict, user_input: str) -> dict:
+    """参数提取结果的 schema 防御
+
+    LLM 偶发把数组字段返回为字符串（如 dimensions="价格带,配色"），
+    下游按 list 消费时会逐字符 fan-out 出大量单字维度的无效 LLM 调用、
+    产出垃圾分析并照常生成报告（", ".join(platforms) 同样逐字拼接）。
+    在参数进入图执行前统一规范化类型；对正常路径（list 参数）幂等。
+
+    Args:
+        params: chat_json 的解析结果（可能是任意 JSON 值）
+        user_input: 用户原始输入（product 缺失/畸形时的回退值）
+
+    Returns:
+        字段类型可靠的参数字典
+    """
+    if not isinstance(params, dict):
+        params = {}
+
+    def _as_list(value, fallback: list[str]) -> list[str]:
+        """字符串按中英文分隔符拆分；列表逐项取字符串；其余回退默认"""
+        if isinstance(value, str):
+            parts = [p.strip() for p in re.split(r"[,，、;；\s]+", value) if p.strip()]
+            return parts or fallback
+        if isinstance(value, (list, tuple)):
+            items = [str(v).strip() for v in value if str(v).strip()]
+            return items or fallback
+        return fallback
+
+    # product：非字符串或为空时回退用户原始输入（与任务命名同用 50 字符截断）
+    product = params.get("product")
+    if not isinstance(product, str) or not product.strip():
+        product = user_input
+    params["product"] = product.strip()[:50]
+
+    params["platforms"] = _as_list(params.get("platforms"), [Platform.ALL.value])
+    params["dimensions"] = _as_list(params.get("dimensions"), list(ALL_DIMENSIONS))
+
+    # time_range：规范化为非空字符串（tavily 时间映射与 prompt 均按字符串消费）
+    time_range = params.get("time_range")
+    params["time_range"] = time_range.strip() if isinstance(time_range, str) and time_range.strip() else "近30天"
+
+    return params
 
 
 async def intent_recognition_node(state: dict) -> dict:
@@ -139,6 +184,10 @@ async def _extract_params_only(user_input: str, user_id: str = "") -> dict:
             "dimensions": ALL_DIMENSIONS,
             "time_range": "近30天",
         }
+
+    # schema 防御：LLM 返回的字段类型畸形（如 dimensions 为字符串）在进入
+    # 图执行前统一规范化，避免下游按字符 fan-out / 逐字拼接
+    params = _normalize_params(params, user_input)
 
     return {
         "intent": "product_analysis",

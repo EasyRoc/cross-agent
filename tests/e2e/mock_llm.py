@@ -28,6 +28,17 @@ def intent_of(prompt: str) -> str:
 def params_of(prompt: str) -> str:
     m = re.search(r"用户请求：(.+)", prompt)
     product = (m.group(1).strip() if m else "男式衬衫")[:20]
+    if "维度字符串测试" in prompt:
+        # schema 防御验证：LLM 把数组字段返回为字符串的畸形形态
+        # （缺陷行为下 analyzer 会按字符 fan-out 出 6 个单字维度）
+        return json.dumps({
+            "product": product,
+            "platforms": "淘宝",
+            "dimensions": "价格带,配色",
+            "time_range": "近30天",
+            "custom_start": None,
+            "custom_end": None,
+        }, ensure_ascii=False)
     return json.dumps({
         "product": product,
         "platforms": ["全网"],

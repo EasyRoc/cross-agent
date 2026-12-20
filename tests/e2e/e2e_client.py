@@ -378,6 +378,25 @@ def main():
     check("超窗裁剪后助手消息仍在上下文中（≥5 条）",
           bool(m_assist) and int(m_assist.group(1)) >= 5, last_reply[:80])
 
+    # ===== 18. 参数 schema 防御：LLM 返回字符串型 dimensions/platforms 不按字符 fan-out =====
+    ev = sse_post("/api/chat",
+                  {"content": "维度字符串测试分析", "session_id": "e2e_a7"}, token=token_a)
+    dim_events = [(d.get("dimension"), d.get("index"), d.get("total"))
+                  for e, d in ev if e == "dimension"]
+    check("畸形参数下分析正常到达概览",
+          any(e == "overview" for e, d in ev), str(ev)[-200:])
+    # 缺陷行为："价格带,配色" 按字符 fan-out 出 6 个事件（含单字维度与逗号）
+    check("dimensions 字符串按分隔符拆分（total==2 而非 6）",
+          bool(dim_events) and all(t == 2 for _, _, t in dim_events),
+          f"dim_events={dim_events}")
+    check("维度名称为拆分后的合法维度",
+          {n for n, _, _ in dim_events} == {"价格带", "配色"},
+          f"dim_events={dim_events}")
+    ev = sse_post("/api/chat/decide",
+                  {"session_id": "e2e_a7", "action": "confirm"}, token=token_a)
+    check("畸形参数下确认仍生成报告（主流程不中断）",
+          any(e == "report_ready" for e, d in ev), str(ev)[-200:])
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")
