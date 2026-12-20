@@ -94,6 +94,17 @@ def main():
     check("注册用户B", r.status_code == 200, r.text)
     r = c.post(BASE + "/api/login", json={"username": "e2e_user_a", "password": "wrong"})
     check("错误密码登录被拒", r.status_code == 401, f"got {r.status_code}")
+    # bcrypt 限制密码最长 72 字节（24 个中文字符即触发）：入口应显式返回
+    # 400，而非让底层 ValueError 被误映射为 409/401
+    long_pwd = "超" * 40  # 120 字节
+    r = c.post(BASE + "/api/register",
+               json={"username": "e2e_user_long", "password": long_pwd})
+    check("注册超长密码返回 400（而非 409）",
+          r.status_code == 400 and "密码过长" in r.json().get("detail", ""), r.text)
+    r = c.post(BASE + "/api/login",
+               json={"username": "e2e_user_a", "password": long_pwd})
+    check("登录超长密码返回 400（而非 401）",
+          r.status_code == 400 and "密码过长" in r.json().get("detail", ""), r.text)
     r = c.post(BASE + "/api/login", json={"username": "e2e_user_a", "password": "pass1234"})
     check("登录用户A", r.status_code == 200 and r.json().get("token"), r.text)
     token_a = r.json()["token"]

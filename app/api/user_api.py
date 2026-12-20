@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Header, Depends, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
-from app.auth import register_user, login_user, get_user_by_token
+from app.auth import register_user, login_user, get_user_by_token, MAX_PASSWORD_BYTES
 from app.memory.long_term import get_long_term_memory
 from app.task.manager import TaskManager
 from app.logger import get_logger
@@ -72,6 +72,10 @@ async def register(req: RegisterRequest):
         raise HTTPException(status_code=400, detail="用户名至少 2 个字符")
     if len(req.password) < 4:
         raise HTTPException(status_code=400, detail="密码至少 4 个字符")
+    if len(req.password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        # bcrypt 算法限制 72 字节：不提前校验会由底层抛英文 ValueError，
+        # 被下方 except ValueError 误映射为 409（用户名冲突语义）
+        raise HTTPException(status_code=400, detail=f"密码过长（最多 {MAX_PASSWORD_BYTES} 字节）")
     try:
         user = await asyncio.to_thread(register_user, req.username, req.password, req.display_name)
         logger.info("新用户注册: %s", req.username)
@@ -83,6 +87,10 @@ async def register(req: RegisterRequest):
 @router.post("/login")
 async def login(req: LoginRequest):
     """用户登录，返回 JWT token"""
+    if len(req.password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        # 超长密码不可能匹配任何已注册哈希，提前返回 400 而非 401
+        # （401 "凭据错误"会误导用户去改正用户名/密码本身）
+        raise HTTPException(status_code=400, detail=f"密码过长（最多 {MAX_PASSWORD_BYTES} 字节）")
     try:
         result = await asyncio.to_thread(login_user, req.username, req.password)
         logger.info("用户登录: %s", req.username)

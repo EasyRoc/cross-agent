@@ -64,6 +64,11 @@ def _get_db() -> sqlite3.Connection:
 
 # ==================== 密码处理 ====================
 
+# bcrypt 算法限制：密码最长 72 字节（UTF-8 编码），超长直接抛 ValueError。
+# API 层在调用哈希/校验前据此做显式校验，避免底层英文报错被误映射为
+# 409/401 等错误语义（如 24 个中文字符即达 72 字节）。
+MAX_PASSWORD_BYTES = 72
+
 
 def hash_password(password: str) -> str:
     """对密码进行 bcrypt 哈希"""
