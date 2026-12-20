@@ -47,7 +47,7 @@ def products() -> list:
     ]
 
 
-def answer_for(prompt: str) -> str:
+def answer_for(prompt: str, messages: list | None = None) -> str:
     if "意图识别器" in prompt:
         return intent_of(prompt)
     if "提取商品分析参数" in prompt:
@@ -56,6 +56,11 @@ def answer_for(prompt: str) -> str:
         return json.dumps(products(), ensure_ascii=False)
     if "商品向量检索的格式" in prompt:
         return "男式衬衫 爆款"
+    if "记忆测试" in prompt and messages is not None:
+        # 短期记忆验证：回显模型实际收到的上下文构成（总条数 / 助手消息条数），
+        # 供 e2e 断言"超窗裁剪后助手回复不丢失、上下文有界"
+        n_assistant = sum(1 for m in messages if m.get("role") == "assistant")
+        return f"记忆回声：上下文 {len(messages)} 条，助手消息 {n_assistant} 条"
     if "质量审核专家" in prompt:
         state["quality_reviews"] += 1
         if state["quality_reviews"] == 1:
@@ -94,7 +99,7 @@ async def chat_completions(request: Request):
             content={"error": {"message": "mock rate limited", "code": "rate_limit_exceeded"}},
         )
     body = await request.json()
-    content = answer_for(body["messages"][-1]["content"])
+    content = answer_for(body["messages"][-1]["content"], body.get("messages") or [])
     if body.get("stream"):
         def gen():
             for i in range(0, len(content), 8):

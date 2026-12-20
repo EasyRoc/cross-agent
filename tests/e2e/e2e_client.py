@@ -2,7 +2,8 @@
 
 覆盖：健康检查、注册/登录/鉴权、普通对话流式、商品分析全流程（含质量审核回退）、
 决策越权与未登录拦截、确认→报告下载（含数据可视化图表）、PDF 降级语义、
-路径穿越防护、重复决策拦截、终止流程、终止后恢复。
+路径穿越防护、重复决策拦截、终止流程、终止后恢复、生命周期异常路径、
+短期记忆窗口裁剪。
 """
 import json
 import re
@@ -352,6 +353,30 @@ def main():
               headers={"Authorization": f"Bearer {token_a}"})
     check("completed 任务报告仍可下载", r.status_code == 200 and r.text.startswith("# 男式衬衫"),
           f"status={r.status_code}")
+
+    # ===== 17. 短期记忆：超窗原地裁剪，助手回复不丢、上下文有界 =====
+    # 缺陷行为下（裁剪副本不回写缓存）：第 11 条消息起 assistant 回复丢失，
+    # 缓存只增不减，上下文中的助手消息在 ~30 轮时衰减归零——以此作为观测点
+    last_reply = ""
+    normal_ok = True
+    for i in range(1, 31):
+        ev = sse_post("/api/chat",
+                      {"content": f"记忆测试第{i}轮", "session_id": "e2e_a6"},
+                      token=token_a)
+        if not any(e == "done" and d.get("intent") == "normal_chat" for e, d in ev):
+            normal_ok = False
+            break
+        chunks = texts_of(ev, "token")
+        if chunks:
+            last_reply = "".join(chunks)
+    check("连续 30 轮普通对话均正常结束", normal_ok and "记忆回声" in last_reply,
+          f"第{i}轮回复: {last_reply[:80]!r}")
+    m_total = re.search(r"上下文 (\d+) 条", last_reply)
+    m_assist = re.search(r"助手消息 (\d+) 条", last_reply)
+    check("上下文被窗口裁剪（≤20 条）",
+          bool(m_total) and int(m_total.group(1)) <= 20, last_reply[:80])
+    check("超窗裁剪后助手消息仍在上下文中（≥5 条）",
+          bool(m_assist) and int(m_assist.group(1)) >= 5, last_reply[:80])
 
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]

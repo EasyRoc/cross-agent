@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     summary_model: str = "qwen-plus"         # 摘要生成
 
     # ==================== 记忆系统 ====================
-    short_term_window: int = 20   # 短期记忆保留的对话轮数
+    short_term_window: int = 20   # 短期记忆保留的最大消息条数
 
     # ==================== Human-in-the-Loop ====================
     max_iterations: int = 3  # 用户拒绝后最大重新分析次数
