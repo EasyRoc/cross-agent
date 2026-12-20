@@ -183,6 +183,10 @@ def main():
     check("report_ready 含 markdown_url", bool(rp.get("markdown_url")), str(rp))
     check("report_ready 无 pdf_url（PDF 不可用时不给死链）", "pdf_url" not in rp, str(rp))
     check("report_ready 文件名为 .md", rp.get("markdown_filename", "").endswith(".md"), str(rp))
+    # 文件名含 6 位随机段：同秒确认同名商品不再互相覆盖（uuid 后缀防碰撞）
+    check("report_ready 文件名含随机段（防同秒碰撞）",
+          re.search(r"_\d{8}_\d{6}_[0-9a-f]{6}\.md$", rp.get("markdown_filename", "")) is not None,
+          str(rp))
     check("确认后任务标记 completed",
           any(e == "task_status" and d.get("status") == "completed" for e, d in ev), str(ev))
 

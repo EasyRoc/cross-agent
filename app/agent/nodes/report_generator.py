@@ -11,6 +11,7 @@ import asyncio
 import json
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 from app.llm.client import get_llm_client
 from app.config import settings
 from app.agent.prompts import REPORT_PROMPT
@@ -70,8 +71,11 @@ async def final_report_generator_node(state: dict) -> dict:
         raise RuntimeError("报告生成返回空内容")
     logger.info("报告生成完成，长度 %d 字符", len(report))
 
-    # 生成文件名（含时间戳，避免重复）；商品名经消毒，防止路径穿越
-    filename = f"{sanitize_filename(product)}_市场分析报告_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    # 生成文件名（含时间戳 + 短随机段）：商品名经消毒防止路径穿越；
+    # 时间戳精确到秒，两个用户同秒确认同名商品会碰撞——随机段保证唯一，
+    # 避免后写者覆盖前者尚未移入用户目录的报告/图表文件
+    filename = (f"{sanitize_filename(product)}_市场分析报告_"
+                f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}")
     logger.info("报告文件名: %s", filename)
 
     # 报告图表：从采集数据生成统计图并追加到报告

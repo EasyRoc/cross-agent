@@ -15,6 +15,7 @@
   与报告同目录存放，便于随报告一并移动与相对路径引用
 """
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import matplotlib
@@ -64,12 +65,32 @@ def _counts(raw_data: list[dict], key: str) -> dict[str, int]:
     return dict(sorted(counter.items(), key=lambda kv: kv[1], reverse=True))
 
 
+@contextmanager
+def _figure(figsize: tuple[float, float]):
+    """创建 figure 的上下文管理器：构建阶段异常时关闭 figure
+
+    pyplot 将 figure 注册在全局注册表中，不 close 就永远不会被 GC——
+    异常路径泄漏的 figure 会在长期运行的进程中持续累积。
+    """
+    fig, ax = plt.subplots(figsize=figsize)
+    try:
+        yield fig, ax
+    except Exception:
+        plt.close(fig)
+        raise
+
+
 def _save(fig, output_dir: Path, stem: str, index: int, name: str) -> Path:
-    """保存图表文件（消毒由报告文件名保证，此处只追加受控后缀）"""
+    """保存图表文件（消毒由报告文件名保证，此处只追加受控后缀）
+
+    无论保存成败都关闭 figure，防止异常路径泄漏。
+    """
     path = output_dir / f"{stem}_chart_{index}_{name}.png"
-    fig.tight_layout()
-    fig.savefig(path, dpi=120)
-    plt.close(fig)
+    try:
+        fig.tight_layout()
+        fig.savefig(path, dpi=120)
+    finally:
+        plt.close(fig)
     logger.info("报告图表已生成: %s", path)
     return path
 
@@ -100,12 +121,12 @@ def generate_charts(raw_data: list[dict], filename_stem: str, output_dir=None) -
         prices = _prices(raw_data)
         if len(prices) >= 2:
             counts = [sum(1 for p in prices if lo <= p < hi) for lo, hi in PRICE_BINS]
-            fig, ax = plt.subplots(figsize=(6, 3.5))
-            ax.bar(PRICE_LABELS, counts, color=BAR_COLOR)
-            ax.set_title("价格带分布")
-            ax.set_xlabel("价格区间（元）")
-            ax.set_ylabel("商品数量")
-            path = _save(fig, out_dir, filename_stem, len(charts) + 1, "价格带")
+            with _figure((6, 3.5)) as (fig, ax):
+                ax.bar(PRICE_LABELS, counts, color=BAR_COLOR)
+                ax.set_title("价格带分布")
+                ax.set_xlabel("价格区间（元）")
+                ax.set_ylabel("商品数量")
+                path = _save(fig, out_dir, filename_stem, len(charts) + 1, "价格带")
             charts.append(path.name)
     except Exception as e:
         logger.warning("价格带图表生成失败（跳过）: %s", e)
@@ -119,11 +140,11 @@ def generate_charts(raw_data: list[dict], filename_stem: str, output_dir=None) -
             top, rest = items[:5], items[5:]
             labels = [k for k, _ in top] + (["其他"] if rest else [])
             values = [v for _, v in top] + ([sum(v for _, v in rest)] if rest else [])
-            fig, ax = plt.subplots(figsize=(5, 4))
-            ax.pie(values, labels=labels, colors=PIE_COLORS[: len(labels)],
-                   autopct="%1.0f%%", startangle=90)
-            ax.set_title("配色占比")
-            path = _save(fig, out_dir, filename_stem, len(charts) + 1, "配色")
+            with _figure((5, 4)) as (fig, ax):
+                ax.pie(values, labels=labels, colors=PIE_COLORS[: len(labels)],
+                       autopct="%1.0f%%", startangle=90)
+                ax.set_title("配色占比")
+                path = _save(fig, out_dir, filename_stem, len(charts) + 1, "配色")
             charts.append(path.name)
     except Exception as e:
         logger.warning("配色图表生成失败（跳过）: %s", e)
@@ -134,11 +155,11 @@ def generate_charts(raw_data: list[dict], filename_stem: str, output_dir=None) -
         if len(platforms) >= 2:
             labels = list(platforms.keys())
             values = list(platforms.values())
-            fig, ax = plt.subplots(figsize=(5, 4))
-            ax.pie(values, labels=labels, colors=PIE_COLORS[: len(labels)],
-                   autopct="%1.0f%%", startangle=90)
-            ax.set_title("数据来源平台占比")
-            path = _save(fig, out_dir, filename_stem, len(charts) + 1, "平台")
+            with _figure((5, 4)) as (fig, ax):
+                ax.pie(values, labels=labels, colors=PIE_COLORS[: len(labels)],
+                       autopct="%1.0f%%", startangle=90)
+                ax.set_title("数据来源平台占比")
+                path = _save(fig, out_dir, filename_stem, len(charts) + 1, "平台")
             charts.append(path.name)
     except Exception as e:
         logger.warning("平台图表生成失败（跳过）: %s", e)
