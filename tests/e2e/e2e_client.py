@@ -152,6 +152,15 @@ def main():
     check("分析：dimension 事件逐维度推进（>=3 个且结构完整）",
           len(dim_events) >= 3 and all("dimension" in d and "status" in d and "total" in d for d in dim_events),
           f"前3个={dim_events[:3]}, 共{len(dim_events)}个")
+    params_events = [d for e, d in ev if e == "params"]
+    check("分析：params 事件推送真实参数（商品/维度/时间）",
+          len(params_events) == 1
+          and params_events[0].get("params", {}).get("product") == "男式衬衫爆款分析"
+          and params_events[0].get("params", {}).get("dimensions") == ["爆款", "价格带", "配色"]
+          and params_events[0].get("params", {}).get("time_range") == "近30天",
+          f"params_events={params_events}")
+    check("分析：常规分析 params 事件无 SKILL 命中",
+          params_events and params_events[0].get("skill") == "", str(params_events))
     check("分析：返回概览事件",
           bool(overview_events) and isinstance(overview_events[0].get("data"), dict), str(ev))
     ov = overview_events[0]["data"] if overview_events else {}
@@ -561,6 +570,13 @@ def main():
     check("SKILL 预设维度覆盖（total==3 而非全维度）",
           bool(skill_dims) and all(t == 3 for _, t in skill_dims),
           f"skill_dims={skill_dims}")
+    skill_params = [d for e, d in ev if e == "params"]
+    check("SKILL：params 事件含命中模板与预设覆盖参数",
+          len(skill_params) == 1
+          and skill_params[0].get("skill") == "爆款挖掘"
+          and skill_params[0].get("params", {}).get("dimensions") == ["爆款", "价格带", "购买动机"]
+          and skill_params[0].get("params", {}).get("platforms") == ["淘宝", "抖音"],
+          f"skill_params={skill_params}")
     check("SKILL 维度为预设组合",
           {n for n, _ in skill_dims} == {"爆款", "价格带", "购买动机"},
           f"skill_dims={skill_dims}")

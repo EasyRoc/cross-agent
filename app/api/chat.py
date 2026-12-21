@@ -235,9 +235,12 @@ async def _chat_stream(content: str, session_id: str, token: str):
 
     try:
         async for mode, chunk in graph.astream(state, config, stream_mode=["updates", "custom"]):
-            # 自定义事件：维度级进度（analyzer 节点逐维度发射）
+            # 自定义事件：按 kind 分发——参数定稿事件与维度级进度共用 custom 通道
             if mode == "custom":
-                yield _sse("dimension", chunk)
+                if isinstance(chunk, dict) and chunk.get("kind") == "params":
+                    yield _sse("params", chunk)
+                else:
+                    yield _sse("dimension", chunk)
                 continue
 
             name = next(iter(chunk))

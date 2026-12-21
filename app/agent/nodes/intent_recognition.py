@@ -227,6 +227,29 @@ async def _extract_params_only(user_input: str, user_id: str = "", skill_name: s
         else:
             logger.warning("意图识别返回的 SKILL 未找到: %s，按常规参数继续", skill_name)
 
+    # 参数定稿后实时推送前端（侧栏"当前分析参数"展示真实值，含 SKILL 预设
+    # 覆盖结果）。与 analyzer 的维度进度共用 custom 通道，按 kind 字段分发；
+    # 不在流式上下文中调用时（单测直连）静默跳过，失败不影响分析主流程
+    try:
+        from langgraph.config import get_stream_writer
+        stream_writer = get_stream_writer()
+    except RuntimeError:
+        stream_writer = None
+    if stream_writer is not None:
+        try:
+            stream_writer({
+                "kind": "params",
+                "params": {
+                    "product": params.get("product", ""),
+                    "platforms": params.get("platforms", []),
+                    "dimensions": params.get("dimensions", []),
+                    "time_range": params.get("time_range", ""),
+                },
+                "skill": skill.name if skill_name and skill else "",
+            })
+        except Exception as e:
+            logger.debug("参数事件发送失败: %s", e)
+
     return {
         "intent": "product_analysis",
         "params": params,

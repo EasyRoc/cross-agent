@@ -203,6 +203,7 @@ done          {"intent": "product_analysis"}      // 流式结束
 status        {"content": "正在采集..."}           // 状态提示
 stage         {"step": "params|collect|analyze|review|overview|report"}   // 阶段推进（驱动进度条）
 dimension     {"dimension": "配色", "status": "done|failed", "index": 3, "total": 12}  // 维度级进度
+params        {"params": {"product": "...", "platforms": [...], "dimensions": [...], "time_range": "..."}, "skill": ""}  // 真实分析参数（LLM 提取 + SKILL 预设覆盖后）
 overview      {"data": {...}}                     // 分析概览
 report_ready  {"markdown_url": "...", "pdf_url": "..."}
 terminated    {"content": "..."}                  // 图侧自动终止（如 reject 达最大迭代），任务已标记 terminated

@@ -223,6 +223,11 @@ function handleMessage(msg) {
       advanceToStep(msg.step);
       break;
 
+    case 'params':
+      // 后端真实分析参数推送（含 SKILL 预设覆盖结果）
+      renderParams(msg);
+      break;
+
     case 'dimension':
       // 维度级进度事件：逐维度点亮清单
       renderDimensionProgress(msg);
@@ -580,21 +585,47 @@ function showSidebarParams(content) {
   document.getElementById('sidebarPlaceholder').style.display = 'none';
   document.getElementById('analysisParams').style.display = 'block';
 
+  // 真实参数由后端 params 事件推送（LLM 提取 + SKILL 预设覆盖），
+  // 此处仅渲染提取中占位，避免展示与实际分析无关的假参数
   const list = document.getElementById('paramList');
   list.innerHTML = '';
+  const span = document.createElement('span');
+  span.className = 'param-tag';
+  span.textContent = '正在提取分析参数...';
+  list.appendChild(span);
+}
 
-  // 简单提取关键词
+// 渲染后端推送的真实分析参数（params 事件）
+function renderParams(msg) {
+  document.getElementById('sidebarPlaceholder').style.display = 'none';
+  document.getElementById('analysisParams').style.display = 'block';
+
+  const list = document.getElementById('paramList');
+  list.innerHTML = '';
+  const p = msg.params || {};
   const tags = [
-    { label: '商品', value: content.length > 20 ? content.slice(0, 20) + '...' : content },
-    { label: '时间', value: '近30天' },
+    { label: '商品', value: p.product || '未识别' },
+    { label: '时间', value: p.time_range || '近30天' },
+    { label: '平台', value: (p.platforms || []).join('、') || '全网' },
+    { label: '维度', value: (p.dimensions || []).length ? `${p.dimensions.length} 项` : '全维度' },
   ];
+  if (msg.skill) {
+    tags.push({ label: 'SKILL', value: msg.skill });
+  }
   tags.forEach(t => {
     const span = document.createElement('span');
     span.className = 'param-tag';
-    // 用户输入含 HTML 时不能拼 innerHTML，改用 textContent 防 XSS
+    // 参数值含 LLM 提取结果，不能拼 innerHTML，用 textContent 防 XSS
     span.textContent = `${t.label}: ${t.value}`;
     list.appendChild(span);
   });
+  // 维度较多时列出明细，便于用户核对预设是否生效
+  if ((p.dimensions || []).length) {
+    const dims = document.createElement('div');
+    dims.style.cssText = 'font-size:11px;color:var(--text-secondary);margin-top:6px;';
+    dims.textContent = p.dimensions.join(' / ');
+    list.appendChild(dims);
+  }
 }
 
 // ==================== 侧边栏：概览展示 ====================
