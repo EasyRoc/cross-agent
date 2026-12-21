@@ -141,8 +141,9 @@ tailwind.config = {
       <div class="sidebar-card" id="skillCard" style="display:none;">
         <div class="card-header">🛠 我的 SKILL</div>
         <div id="skillChips" style="padding:12px 16px;display:flex;flex-wrap:wrap;gap:6px;"></div>
-        <!-- 轻量创建表单：默认收起，点"创建"展开 -->
+        <!-- 轻量创建/编辑表单：默认收起，点"创建"或 chip 编辑图标展开 -->
         <div id="skillForm" style="display:none;padding:0 16px 12px;">
+          <div id="skillFormTitle" style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">创建新 SKILL</div>
           <input id="skillName" class="form-input" placeholder="技能名称（必填）" maxlength="30"
                  style="width:100%;font-size:12px;padding:6px 8px;margin-bottom:6px;">
           <input id="skillDesc" class="form-input" placeholder="描述（可选）" maxlength="200"
