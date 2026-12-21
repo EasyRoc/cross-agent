@@ -175,7 +175,7 @@ APP_PORT=8000
 | `/api/chat` | POST | 发送消息 / 发起分析，SSE 流式返回 |
 | `/api/chat/decide` | POST | 概览决策（confirm/reject/terminate），SSE 流式返回 |
 | `/api/chat/terminate` | POST | 硬终止当前分析：清理会话 checkpoint，仅 pending/running 任务标记 terminated |
-| `/api/chat/session/{session_id}` | GET | 查询会话状态（刷新/重启后恢复决策界面，需鉴权）；completed 会话的 checkpoint 已随任务终态清理，恢复由任务记录锚定 |
+| `/api/chat/session/{session_id}` | GET | 查询会话状态（刷新/重启后恢复界面，需鉴权）：waiting_decision 重建决策卡片 / completed 由任务记录锚定 / interrupted 提示分析已中断可发起新请求（断连或重启遗留的任务会被自动终态化，不占活跃名额） |
 | `/api/register` · `/api/login` | POST | 用户注册 / 登录（返回 JWT）。防爆破限流：登录同一 (IP, 用户名) 连续失败 5 次锁定 15 分钟（进程内状态，重启清零；多 worker 各自计数），注册同 IP 限 50 次/小时 |
 | `/api/me` | GET | 当前用户信息（需鉴权） |
 | `/api/memory` | GET | 长期记忆摘要：偏好/分析历史/反馈历史（需鉴权） |

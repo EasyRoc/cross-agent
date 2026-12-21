@@ -705,6 +705,42 @@ def main():
           r is None or (r.status_code == 200 and r.content[:4] == b"%PDF"),
           f"status={getattr(r, 'status_code', None)}")
 
+    # ===== 25. 断连恢复：分析中断开连接 → 任务终态化 + 会话如实报告 =====
+    # 缺陷行为：断连后 SSE 生成器被取消但无清理，任务永久 running 占死
+    # 唯一活跃名额，会话端点谎报 idle，前端无恢复出口。
+    import time as _time
+    sid25 = "e2e_a12"
+    with httpx.stream("POST", BASE + "/api/chat",
+                      json={"content": "断连恢复测试分析", "session_id": sid25},
+                      headers={"Authorization": f"Bearer {token_a}"},
+                      timeout=httpx.Timeout(60, connect=10)) as resp:
+        n_events = 0
+        for line in resp.iter_lines():
+            if line.startswith("event: "):
+                n_events += 1
+            if n_events >= 2:
+                break  # 主动断开（模拟刷新/断网）
+    # 轮询等待服务端感知断连并终态化（uvicorn 取消是异步的）
+    t25 = None
+    for _ in range(20):
+        _time.sleep(0.5)
+        r = c.get(BASE + "/api/tasks", headers={"Authorization": f"Bearer {token_a}"})
+        t25 = next((t for t in r.json().get("tasks", [])
+                    if t.get("product_name", "").startswith("断连恢复测试")), None)
+        if t25 and t25.get("status") == "terminated":
+            break
+    check("断连后任务自动终态化（terminated，释放活跃名额）",
+          t25 is not None and t25.get("status") == "terminated", str(t25))
+    r = c.get(BASE + f"/api/chat/session/{sid25}",
+              headers={"Authorization": f"Bearer {token_a}"})
+    check("断连后会话端点如实报告 interrupted（不再谎报 idle）",
+          r.status_code == 200 and r.json().get("state") == "interrupted", r.text)
+    # 终态化后新分析不再被活跃名额阻塞（模拟前端轮转会话后的新请求）
+    ev = sse_post("/api/chat",
+                  {"content": "断连后新分析", "session_id": "e2e_a13"}, token=token_a)
+    check("断连终态化后新分析可达概览",
+          any(e == "overview" for e, d in ev), str(ev)[-200:])
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

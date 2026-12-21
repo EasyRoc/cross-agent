@@ -76,6 +76,11 @@ async function restoreSession() {
       addMessage('检测到未完成的分析，请在右侧查看概览并做出决策。', 'system');
     } else if (data.state === 'completed') {
       addMessage('上次分析已完成，可在任务列表中查看和下载报告。', 'system');
+    } else if (data.state === 'interrupted') {
+      // 分析在执行中被中断（刷新/断网/服务重启）：任务已终态化，轮转新会话
+      addMessage('上次分析在执行中被中断，任务已自动终止，可以直接发起新请求。', 'system');
+      STATE.sessionId = Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 6);
+      sessionStorage.setItem('agent_session_id', STATE.sessionId);
     }
   } catch (e) {
     console.warn('[restore] 会话状态恢复失败:', e);

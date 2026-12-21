@@ -288,6 +288,27 @@ async def _chat_stream(content: str, session_id: str, token: str):
 
             # human_feedback → graph 执行 interrupt → astream 自然结束
 
+    except asyncio.CancelledError:
+        # 客户端断开（页面刷新/断网）时 uvicorn 取消 SSE 生成器，图执行随之
+        # 中止且不会持久化中途 checkpoint——任务若不处理将永久 running，
+        # 占死唯一活跃名额、会话端点谎报 idle、前端无恢复出口。
+        # 如实标记 terminated（"放弃"语义），尽力清理残留 checkpoint 后
+        # 重新抛出取消信号，由 ASGI 层正常收尾。
+        # 注意：取消路径中 asyncio.to_thread 不可靠（ awaiting 任务已被取消），
+        # 这里同步执行单行 SQLite UPDATE，短暂阻塞可接受（teardown 一次性）。
+        if current_task_id:
+            TaskManager().update_task(
+                current_task_id,
+                status=TaskManager.STATUS_TERMINATED,
+                error_message="客户端连接断开，分析已中断",
+            )
+            logger.warning("客户端断开，任务已标记终止: task=%s", current_task_id)
+        try:
+            await _cleanup_checkpoint(session_id)
+        except Exception as e:
+            logger.warning("断连后清理 checkpoint 失败（不影响终态化）: %s", e)
+        raise
+
     except Exception as e:
         logger.error("分析流程出错: %s", e, exc_info=True)
         if current_task_id:
@@ -515,6 +536,23 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
             await _cleanup_checkpoint(session_id)
             yield _sse("terminated", {"content": "已达最大迭代轮次，分析已终止"})
 
+    except asyncio.CancelledError:
+        # 决策流中断连（confirm 报告生成阶段刷新/断网）：resume 已消费中断点，
+        # 图无法续跑——任务如实终态化，避免永久 running 占死活跃名额。
+        # 同步单行写（取消路径 to_thread 不可靠），清理后重抛取消信号。
+        if current_task_id:
+            TaskManager().update_task(
+                current_task_id,
+                status=TaskManager.STATUS_TERMINATED,
+                error_message="客户端连接断开，决策流程已中断",
+            )
+            logger.warning("客户端断开，决策任务已标记终止: task=%s", current_task_id)
+        try:
+            await _cleanup_checkpoint(session_id)
+        except Exception as e:
+            logger.warning("断连后清理 checkpoint 失败（不影响终态化）: %s", e)
+        raise
+
     except Exception as e:
         logger.error("决策流程出错: %s", e, exc_info=True)
         if current_task_id:
@@ -623,6 +661,7 @@ async def get_session_state(session_id: str, raw_request: Request):
     用于前端刷新页面或服务重启后恢复界面：
     - waiting_decision: 分析已完成并等待用户决策，返回概览供前端重建决策卡片
     - completed:        报告已生成（报告文件从任务列表获取）
+    - interrupted:      分析被中断（断连/服务重启），任务已终态化，可发起新请求
     - idle:             会话不存在或无进行中的分析
     """
     token = _resolve_token(raw_request)
@@ -645,6 +684,21 @@ async def get_session_state(session_id: str, raw_request: Request):
         )
         if task and task["status"] == TaskManager.STATUS_COMPLETED:
             return {"state": "completed", "task_id": task["id"]}
+        if task and task["status"] in (TaskManager.STATUS_RUNNING,
+                                       TaskManager.STATUS_TERMINATED):
+            # running：断连取消处理尚在途（刷新后立刻查询的竞态窗口），或
+            # 图尚无 checkpoint 的极早期；与下方 mid-state 分支同语义——
+            # 惰性终态化并如实报告 interrupted，图若真在执行会被其完成时
+            # 的终态更新覆盖（最终一致）。terminated：断连/手动终止的分析。
+            if task["status"] == TaskManager.STATUS_RUNNING:
+                await asyncio.to_thread(
+                    TaskManager().update_task,
+                    task["id"],
+                    status=TaskManager.STATUS_TERMINATED,
+                    error_message="分析执行中断（连接断开或服务重启），任务已自动终止",
+                )
+                logger.info("惰性终态化遗留 running 任务: task=%s", task["id"])
+            return {"state": "interrupted", "task_id": task["id"]}
         return {"state": "idle"}
 
     owner_id = (snapshot.values or {}).get("user_id", "")
@@ -664,6 +718,24 @@ async def get_session_state(session_id: str, raw_request: Request):
         }
     if values.get("final_report"):
         return {"state": "completed", "task_id": values.get("task_id", "")}
+    # 图停在执行中途（服务重启遗留，或断连兜底）：执行它的流已不存在，
+    # 任务不可能再到达终态——惰性标记 terminated 并如实报告 interrupted，
+    # 避免任务永久 running 占死活跃名额、前端无限等待。
+    # 竞态说明：同进程另一标签页在图执行中查询时也会走到这里，提前标记
+    # 的 terminated 会被图完成时的 completed/failed 更新覆盖（最终一致）。
+    task = await asyncio.to_thread(
+        TaskManager().get_task_by_session, current_user["id"], session_id
+    )
+    if task and task["status"] == TaskManager.STATUS_RUNNING:
+        await asyncio.to_thread(
+            TaskManager().update_task,
+            task["id"],
+            status=TaskManager.STATUS_TERMINATED,
+            error_message="分析执行中断（连接断开或服务重启），任务已自动终止",
+        )
+        logger.info("惰性终态化遗留 running 任务: task=%s", task["id"])
+    if task and task["status"] in (TaskManager.STATUS_RUNNING, TaskManager.STATUS_TERMINATED):
+        return {"state": "interrupted", "task_id": task["id"]}
     return {"state": "idle"}
 
 
