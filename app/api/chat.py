@@ -44,6 +44,7 @@ from app.config import settings
 from app.models.state import INITIAL_STATE
 from app.llm.client import get_llm_client
 from app.memory.short_term import ShortTermMemory
+from app.memory.rolling_summary import RollingSummary
 from app.memory.long_term import get_long_term_memory
 from app.memory.skill_store import get_available_skills_text
 from app.report.generator import get_report_generator, commit_report_files
@@ -86,6 +87,8 @@ def _resolve_token(request: Request) -> str:
 
 # 会话级对话历史缓存（进程内，普通对话与分析共享；LRU 上限防内存无限增长）
 _SESSION_HISTORIES: dict[str, list[dict]] = {}
+# 会话滚动摘要（摘要记忆：溢出窗口的对话压缩后继续注入上下文），随历史同生命周期
+_SESSION_SUMMARIES: dict[str, RollingSummary] = {}
 _HISTORY_ORDER: list[str] = []
 MAX_HISTORY_SESSIONS = 200
 
@@ -96,8 +99,30 @@ def _get_history(session_id: str) -> list[dict]:
         _SESSION_HISTORIES[session_id] = []
         _HISTORY_ORDER.append(session_id)
         if len(_HISTORY_ORDER) > MAX_HISTORY_SESSIONS:
-            _SESSION_HISTORIES.pop(_HISTORY_ORDER.pop(0), None)
+            evicted = _HISTORY_ORDER.pop(0)
+            _SESSION_HISTORIES.pop(evicted, None)
+            _SESSION_SUMMARIES.pop(evicted, None)
     return _SESSION_HISTORIES[session_id]
+
+
+def _get_summary(session_id: str) -> RollingSummary:
+    """获取会话滚动摘要（调用方均与 _get_history 成对出现，随之一起淘汰）"""
+    return _SESSION_SUMMARIES.setdefault(session_id, RollingSummary())
+
+
+async def _remember(session_id: str, role: str, content: str) -> list[dict]:
+    """写入会话历史并收集溢出消息触发滚动摘要（best-effort，不抛错）
+
+    Returns:
+        裁剪后的会话消息列表（即 ShortTermMemory 窗口内的消息）
+    """
+    messages, dropped = ShortTermMemory(window=settings.short_term_window) \
+        .add_and_get_overflow(_get_history(session_id), role, content)
+    if dropped:
+        summary = _get_summary(session_id)
+        summary.record_overflow(dropped)
+        await summary.maybe_update(get_llm_client())
+    return messages
 
 
 # ==================== 流式生成器 ====================
@@ -138,14 +163,16 @@ async def _chat_stream(content: str, session_id: str, token: str):
     # ---------- 2. 普通对话（不走 graph，直接流式 LLM） ----------
     if intent != "product_analysis" or confidence < 0.7:
         logger.info("普通对话模式，流式回复")
-        short_term = ShortTermMemory(window=settings.short_term_window)
-        messages = short_term.add(_get_history(session_id), "user", content)
+        messages = await _remember(session_id, "user", content)
         full = ""
-        async for t in llm.chat_stream(messages=short_term.trim(messages), temperature=0.7):
+        # 摘要记忆：窗口外早期内容以 system 消息形式延续进上下文
+        async for t in llm.chat_stream(
+            messages=_get_summary(session_id).apply(messages), temperature=0.7
+        ):
             full += t
             yield _sse("token", {"content": t})
         # 助手回复写回会话历史，下一轮对话可延续上下文
-        short_term.add(messages, "assistant", full)
+        await _remember(session_id, "assistant", full)
         yield _sse("done", {"intent": "normal_chat"})
         return
 
@@ -155,10 +182,8 @@ async def _chat_stream(content: str, session_id: str, token: str):
         yield _sse("error", {"content": "请先登录后再使用商品分析功能"})
         return
 
-    # 分析请求同样写入会话历史，后续普通对话可延续上下文
-    ShortTermMemory(window=settings.short_term_window).add(
-        _get_history(session_id), "user", content
-    )
+    # 分析请求同样写入会话历史（溢出部分进入滚动摘要），后续普通对话可延续上下文
+    await _remember(session_id, "user", content)
 
     state = dict(INITIAL_STATE)
     state["messages"] = [{"role": "user", "content": content}]

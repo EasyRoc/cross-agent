@@ -388,8 +388,9 @@ def main():
           f"第{i}轮回复: {last_reply[:80]!r}")
     m_total = re.search(r"上下文 (\d+) 条", last_reply)
     m_assist = re.search(r"助手消息 (\d+) 条", last_reply)
-    check("上下文被窗口裁剪（≤20 条）",
-          bool(m_total) and int(m_total.group(1)) <= 20, last_reply[:80])
+    # 窗口 20 条 + 至多 1 条滚动摘要 system 消息（超窗后摘要自动注入）
+    check("上下文被窗口裁剪（≤21 条）",
+          bool(m_total) and int(m_total.group(1)) <= 21, last_reply[:80])
     check("超窗裁剪后助手消息仍在上下文中（≥5 条）",
           bool(m_assist) and int(m_assist.group(1)) >= 5, last_reply[:80])
 
@@ -625,6 +626,30 @@ def main():
     r = c.post(BASE + "/api/register",
                json={"username": "user_rl_extra", "password": "pass1234"})
     check("窗口内继续注册仍 429", r.status_code == 429, f"got {r.status_code}")
+
+    # ===== 23. 摘要记忆：溢出窗口的对话滚动压缩，注入后续上下文 =====
+    # 窗口 20 条、每轮写入 2 条（用户+助手）：第 23 轮起溢出累积达阈值 6 条，
+    # 触发 LLM 滚动摘要；此后摘要以 system 消息持续注入对话上下文。
+    # 填充话术避开 mock 全部分派标记词（分析/记忆测试/总编等）。
+    fill_ok = True
+    for i in range(1, 27):
+        ev = sse_post("/api/chat",
+                      {"content": f"闲聊填充第{i}轮", "session_id": "e2e_a8"},
+                      token=token_a)
+        if not any(e == "done" and d.get("intent") == "normal_chat" for e, d in ev):
+            fill_ok = False
+            break
+    check("超窗填充 26 轮普通对话均正常结束（摘要链路不阻塞主流程）", fill_ok)
+    ev = sse_post("/api/chat",
+                  {"content": "记忆测试摘要验证", "session_id": "e2e_a8"}, token=token_a)
+    reply = "".join(texts_of(ev, "token"))
+    check("溢出内容触发滚动摘要（上下文含 1 条系统消息）",
+          "系统消息 1 条" in reply, reply[:100])
+    check("摘要内容真实到达模型（含固定摘要标记）",
+          "含滚动摘要：是" in reply, reply[:100])
+    check("摘要注入后对话仍正常收尾",
+          any(e == "done" and d.get("intent") == "normal_chat" for e, d in ev),
+          reply[:100])
 
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]

@@ -66,6 +66,11 @@ def products() -> list:
 def answer_for(prompt: str, messages: list | None = None) -> str:
     if "意图识别器" in prompt:
         return intent_of(prompt)
+    if "对话摘要器" in prompt:
+        # 滚动摘要分支（须先于"记忆测试"判断：摘要 prompt 内嵌被裁掉的
+        # 溢出消息，其中可能包含"记忆测试"字样）。固定文本带独特标记
+        # "滚动摘要已生效"，供记忆回声检测摘要是否真的进入模型上下文。
+        return "滚动摘要已生效：早期对话为多轮填充消息，无新增偏好与结论。"
     if "提取商品分析参数" in prompt:
         return params_of(prompt)
     if "生成合理的模拟商品数据" in prompt:
@@ -73,10 +78,14 @@ def answer_for(prompt: str, messages: list | None = None) -> str:
     if "商品向量检索的格式" in prompt:
         return "男式衬衫 爆款"
     if "记忆测试" in prompt and messages is not None:
-        # 短期记忆验证：回显模型实际收到的上下文构成（总条数 / 助手消息条数），
-        # 供 e2e 断言"超窗裁剪后助手回复不丢失、上下文有界"
+        # 短期/摘要记忆验证：回显模型实际收到的上下文构成（总条数 / 助手消息
+        # 条数 / 系统消息条数 / 是否含滚动摘要），供 e2e 断言"超窗裁剪后上下文
+        # 有界、溢出内容经摘要仍可达模型"
         n_assistant = sum(1 for m in messages if m.get("role") == "assistant")
-        return f"记忆回声：上下文 {len(messages)} 条，助手消息 {n_assistant} 条"
+        n_system = sum(1 for m in messages if m.get("role") == "system")
+        has_summary = any("滚动摘要已生效" in str(m.get("content", "")) for m in messages)
+        return (f"记忆回声：上下文 {len(messages)} 条，助手消息 {n_assistant} 条，"
+                f"系统消息 {n_system} 条，含滚动摘要：{'是' if has_summary else '否'}")
     if "质量审核专家" in prompt:
         state["quality_reviews"] += 1
         if state["quality_reviews"] == 1:

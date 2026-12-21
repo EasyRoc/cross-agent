@@ -49,12 +49,25 @@ class ShortTermMemory:
         Returns:
             同一消息列表（裁剪后）
         """
+        messages, _ = self.add_and_get_overflow(messages, role, content)
+        return messages
+
+    def add_and_get_overflow(
+        self, messages: list[dict], role: str, content: str
+    ) -> tuple[list[dict], list[dict]]:
+        """添加消息并返回 (裁剪后列表, 本次被裁掉的消息)
+
+        与 add() 相同的原地语义，额外暴露溢出消息供滚动摘要收集
+        （摘要记忆：被裁掉的对话压缩后继续注入上下文，而非直接丢弃）。
+        """
         messages.append({"role": role, "content": content})
+        dropped: list[dict] = []
         if len(messages) > self.window:
             trimmed = len(messages) - self.window
+            dropped = messages[:trimmed]
             del messages[:trimmed]
             logger.debug("短期记忆已裁剪 %d 条消息", trimmed)
-        return messages
+        return messages, dropped
 
     def trim(self, messages: list[dict]) -> list[dict]:
         """裁剪消息列表到窗口大小
