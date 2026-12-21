@@ -16,7 +16,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 app = FastAPI()
-state = {"chat_requests": 0, "quality_reviews": 0}
+state = {"chat_requests": 0, "quality_reviews": 0,
+         "img_in_flight": 0, "img_max_concurrent": 0}
 
 MOCK_PORT = int(os.environ.get("E2E_MOCK_PORT", "9377"))
 # 1x1 透明 PNG，供商品图片下载链路（需求计划 1.2）
@@ -149,9 +150,26 @@ async def chat_completions(request: Request):
     }
 
 
+@app.get("/images/stats")
+async def image_stats():
+    """图片端点并发统计（路由须先于 /images/{name} 注册，否则被吞）"""
+    return {"max_concurrent": state["img_max_concurrent"]}
+
+
 @app.get("/images/{name}")
 async def image(name: str):
-    """商品图片端点：tags 携带的图片 URL 指向此处，验证下载嵌入链路"""
+    """商品图片端点：tags 携带的图片 URL 指向此处，验证下载嵌入链路。
+
+    统计在途请求峰值供 e2e 断言并行下载（串行下载峰值恒为 1）；
+    sleep 让出事件循环制造重叠窗口——无 await 的 handler 不会交错执行。
+    """
+    state["img_in_flight"] += 1
+    state["img_max_concurrent"] = max(state["img_max_concurrent"], state["img_in_flight"])
+    try:
+        import asyncio
+        await asyncio.sleep(0.05)
+    finally:
+        state["img_in_flight"] -= 1
     return Response(content=TINY_PNG, media_type="image/png")
 
 

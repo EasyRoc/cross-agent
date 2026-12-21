@@ -704,6 +704,12 @@ def main():
     check("PDF 可下载（或环境未装 weasyprint 时 pdf_url 为空）",
           r is None or (r.status_code == 200 and r.content[:4] == b"%PDF"),
           f"status={getattr(r, 'status_code', None)}")
+    # 并行下载验证：mock 图片端点统计在途请求峰值，串行实现峰值恒为 1
+    mock_base = f"http://127.0.0.1:{os.environ.get('E2E_MOCK_PORT', '9377')}"
+    r = c.get(f"{mock_base}/images/stats")
+    stats9 = r.json() if r.status_code == 200 else {}
+    check("商品图片并发下载（在途请求峰值 >=2）",
+          stats9.get("max_concurrent", 0) >= 2, f"stats={stats9}")
 
     # ===== 25. 断连恢复：分析中断开连接 → 任务终态化 + 会话如实报告 =====
     # 缺陷行为：断连后 SSE 生成器被取消但无清理，任务永久 running 占死
