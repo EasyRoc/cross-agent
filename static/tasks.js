@@ -230,6 +230,9 @@ function updateUserUI() {
   const userMenu = document.getElementById('userMenu');
   if (!userInfo || !userMenu) return;
 
+  // SKILL 卡片随登录态显隐（skills.js 提供，未加载时静默跳过）
+  if (window.refreshSkillCard) refreshSkillCard();
+
   const user = getUser();
   if (user) {
     userInfo.innerHTML = `👤 ${escapeHtml(user.display_name || user.username)}`;

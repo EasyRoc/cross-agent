@@ -21,10 +21,16 @@ INTENT_PROMPT = """你是一个商品分析系统的意图识别器。
 1. product_analysis — 商品分析请求（如 "男式衬衫爆款分析"、"运动鞋2025趋势"、"帮我分析一下夏季女装"）
 2. normal_chat — 普通对话（如 "你好"、"今天天气怎么样"、"你是谁"）
 
+如果是 product_analysis，同时判断用户是否按名称引用了某个 SKILL（预设分析模板，
+如 "用爆款挖掘看看男装"、"来个竞品监控分析衬衫"）。名称需与可用 SKILL 完全一致
+才返回，未引用或拿不准时返回 null，不要猜测。
+
+可用 SKILL：{available_skills}
+
 用户输入：{user_input}
 
 输出 JSON（不要带 markdown 代码块标记）：
-{{"intent": "product_analysis" | "normal_chat", "confidence": 0.0~1.0}}"""
+{{"intent": "product_analysis" | "normal_chat", "confidence": 0.0~1.0, "skill": "匹配到的 SKILL 名称或 null"}}"""
 
 # ==================== 参数提取 ====================
 

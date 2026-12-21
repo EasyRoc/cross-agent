@@ -21,7 +21,12 @@ def intent_of(prompt: str) -> str:
     m = re.search(r"用户输入：(.+)", prompt)
     user_input = m.group(1).strip() if m else ""
     if "分析" in user_input:
-        return json.dumps({"intent": "product_analysis", "confidence": 0.95}, ensure_ascii=False)
+        # SKILL 命中分支：模拟 LLM 在意图识别时按名称匹配到预设模板
+        skill = "爆款挖掘" if "爆款挖掘" in user_input else None
+        return json.dumps(
+            {"intent": "product_analysis", "confidence": 0.95, "skill": skill},
+            ensure_ascii=False,
+        )
     return json.dumps({"intent": "normal_chat", "confidence": 0.9}, ensure_ascii=False)
 
 

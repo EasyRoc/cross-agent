@@ -97,13 +97,18 @@ async def intent_recognition_node(state: dict) -> dict:
     # ===== 半快通路：intent 已知，只需提取参数 =====
     if state.get("intent") == "product_analysis" and not state.get("params"):
         logger.info("意图已知，直接提取参数")
-        return await _extract_params_only(user_input, user_id=state.get("user_id", ""))
+        return await _extract_params_only(
+            user_input, user_id=state.get("user_id", ""),
+            skill_name=state.get("skill_name", ""),
+        )
 
     logger.info("意图识别: %s...", user_input[:60])
 
-    # ===== Step 1: 意图识别 =====
+    # ===== Step 1: 意图识别（含 SKILL 名称匹配，清单读取为同步 I/O 入线程池） =====
     llm = get_llm_client()
-    prompt = INTENT_PROMPT.format(user_input=user_input)
+    from app.memory.skill_store import get_available_skills_text
+    skills_text = await asyncio.to_thread(get_available_skills_text)
+    prompt = INTENT_PROMPT.format(user_input=user_input, available_skills=skills_text)
 
     try:
         result = await llm.chat_json(
@@ -112,11 +117,14 @@ async def intent_recognition_node(state: dict) -> dict:
         )
         intent = result.get("intent", "normal_chat")
         confidence = float(result.get("confidence", 0.0))
-        logger.info("意图识别结果: %s (confidence=%.2f)", intent, confidence)
+        matched_skill = result.get("skill") or ""
+        logger.info("意图识别结果: %s (confidence=%.2f, skill=%s)",
+                     intent, confidence, matched_skill or "无")
     except Exception as e:
         logger.error("意图识别调用失败: %s，默认 normal_chat", e)
         intent = "normal_chat"
         confidence = 0.0
+        matched_skill = ""
 
     # 非分析请求或置信度不足，直接返回
     if intent != "product_analysis" or confidence < 0.7:
@@ -127,15 +135,19 @@ async def intent_recognition_node(state: dict) -> dict:
             "status": "pending",
         }
 
-    # ===== Step 2: 提取分析参数 =====
-    return await _extract_params_only(user_input, user_id=state.get("user_id", ""))
+    # ===== Step 2: 提取分析参数（SKILL 预设在其中覆盖） =====
+    return await _extract_params_only(
+        user_input, user_id=state.get("user_id", ""), skill_name=matched_skill,
+    )
 
 
-async def _extract_params_only(user_input: str, user_id: str = "") -> dict:
+async def _extract_params_only(user_input: str, user_id: str = "", skill_name: str = "") -> dict:
     """仅提取分析参数（intent 已确认为 product_analysis）。
 
     user_id 非空时把长期记忆（常用平台/维度、历史分析、改进要求）
     作为 system 消息注入，供参数提取个性化参考。
+    skill_name 非空时加载对应 SKILL 预设：平台/维度/时间范围覆盖提取
+    结果，附加指令并入 params 供分析 Prompt 注入（需求计划 5.3）。
     """
     from app.models.enums import Platform, ALL_DIMENSIONS
     from app.agent.prompts import PARAMS_EXTRACT_PROMPT
@@ -188,6 +200,32 @@ async def _extract_params_only(user_input: str, user_id: str = "") -> dict:
     # schema 防御：LLM 返回的字段类型畸形（如 dimensions 为字符串）在进入
     # 图执行前统一规范化，避免下游按字符 fan-out / 逐字拼接
     params = _normalize_params(params, user_input)
+
+    # ===== SKILL 预设覆盖：平台/维度/时间以模板为准，附加指令并入 params =====
+    if skill_name:
+        try:
+            from app.memory.skill_store import get_skill_store
+            skill = await asyncio.to_thread(get_skill_store().get_by_name, skill_name)
+        except Exception as e:
+            logger.warning("读取 SKILL 失败（%s），按常规参数继续: %s", skill_name, e)
+            skill = None
+        if skill:
+            if skill.platforms:
+                params["platforms"] = skill.platforms
+            if skill.dimensions:
+                params["dimensions"] = skill.dimensions
+            if skill.time_range:
+                params["time_range"] = skill.time_range
+            if skill.instructions:
+                params["instructions"] = skill.instructions
+            try:
+                await asyncio.to_thread(get_skill_store().increment_use, skill.id)
+            except Exception as e:
+                logger.warning("SKILL 使用计数更新失败: %s", e)
+            logger.info("SKILL 预设已覆盖参数: %s（平台=%s, 维度=%d 项）",
+                         skill.name, params["platforms"], len(params["dimensions"]))
+        else:
+            logger.warning("意图识别返回的 SKILL 未找到: %s，按常规参数继续", skill_name)
 
     return {
         "intent": "product_analysis",

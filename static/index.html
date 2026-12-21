@@ -136,6 +136,32 @@ tailwind.config = {
         <div class="card-header">📋 我的任务</div>
         <div id="taskListContent" style="padding:12px 16px;max-height:300px;overflow-y:auto;"></div>
       </div>
+
+      <!-- SKILL 模板：点击名称填充输入框一键复用分析配置 -->
+      <div class="sidebar-card" id="skillCard" style="display:none;">
+        <div class="card-header">🛠 我的 SKILL</div>
+        <div id="skillChips" style="padding:12px 16px;display:flex;flex-wrap:wrap;gap:6px;"></div>
+        <!-- 轻量创建表单：默认收起，点"创建"展开 -->
+        <div id="skillForm" style="display:none;padding:0 16px 12px;">
+          <input id="skillName" class="form-input" placeholder="技能名称（必填）" maxlength="30"
+                 style="width:100%;font-size:12px;padding:6px 8px;margin-bottom:6px;">
+          <input id="skillDesc" class="form-input" placeholder="描述（可选）" maxlength="200"
+                 style="width:100%;font-size:12px;padding:6px 8px;margin-bottom:6px;">
+          <input id="skillPlatforms" class="form-input" placeholder="平台，逗号分隔（如 淘宝,抖音）"
+                 style="width:100%;font-size:12px;padding:6px 8px;margin-bottom:6px;">
+          <input id="skillDims" class="form-input" placeholder="维度，逗号分隔（如 爆款,价格带）"
+                 style="width:100%;font-size:12px;padding:6px 8px;margin-bottom:6px;">
+          <textarea id="skillInstructions" class="form-input" placeholder="附加分析指令（可选）" rows="2" maxlength="500"
+                    style="width:100%;font-size:12px;padding:6px 8px;margin-bottom:6px;"></textarea>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-primary" id="skillSaveBtn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="saveSkill()">保存</button>
+            <button class="btn btn-ghost" style="padding:5px 8px;font-size:12px;" onclick="toggleSkillForm(false)">取消</button>
+          </div>
+        </div>
+        <div style="padding:0 16px 12px;">
+          <button class="btn btn-ghost" id="skillFormToggle" style="width:100%;padding:5px 8px;font-size:12px;" onclick="toggleSkillForm(true)">➕ 创建新 SKILL</button>
+        </div>
+      </div>
     </aside>
   </main>
 
@@ -150,5 +176,6 @@ tailwind.config = {
 
 <script src="/static/app.js"></script>
 <script src="/static/tasks.js"></script>
+<script src="/static/skills.js"></script>
 </body>
 </html>

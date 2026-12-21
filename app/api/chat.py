@@ -45,6 +45,7 @@ from app.models.state import INITIAL_STATE
 from app.llm.client import get_llm_client
 from app.memory.short_term import ShortTermMemory
 from app.memory.long_term import get_long_term_memory
+from app.memory.skill_store import get_available_skills_text
 from app.report.generator import get_report_generator, commit_report_files
 from app.agent.prompts import INTENT_PROMPT
 from app.auth import get_user_by_token
@@ -115,16 +116,22 @@ async def _chat_stream(content: str, session_id: str, token: str):
 
     # ---------- 1. 快速意图识别 ----------
     try:
+        # SKILL 清单注入（SQLite 读取为同步 I/O，放入线程池），供 LLM
+        # 在意图识别的同时完成 SKILL 名称匹配（需求计划 5.3）
+        skills_text = await asyncio.to_thread(get_available_skills_text)
         result = await llm.chat_json(
-            messages=[{"role": "user", "content": INTENT_PROMPT.format(user_input=content)}],
+            messages=[{"role": "user", "content": INTENT_PROMPT.format(
+                user_input=content, available_skills=skills_text)}],
             model=settings.intent_model,
         )
         intent = result.get("intent", "normal_chat")
         confidence = float(result.get("confidence", 0.0))
+        matched_skill = result.get("skill") or ""
     except Exception as e:
         logger.error("意图识别失败: %s", e)
         intent = "normal_chat"
         confidence = 0.0
+        matched_skill = ""
 
     logger.info("意图识别结果: %s (confidence=%.2f)", intent, confidence)
 
@@ -158,6 +165,8 @@ async def _chat_stream(content: str, session_id: str, token: str):
     state["intent"] = "product_analysis"
     state["intent_confidence"] = confidence
     state["user_id"] = current_user["id"]
+    # LLM 命中的 SKILL 名称（无命中为空串）：节点侧按名称加载预设覆盖参数
+    state["skill_name"] = matched_skill if intent == "product_analysis" else ""
 
     # 检查是否已有中断中的图（同一个 session_id 发来第二条消息）。
     # 守卫必须前置到任务创建之前：否则守卫触发后任务永久停留在 running，

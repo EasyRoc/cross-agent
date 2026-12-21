@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse
 
 from app.api.chat import router as chat_router
 from app.api.user_api import router as user_router
+from app.api.skill_api import router as skill_router
 from app.config import settings
 from app.logger import setup_logging, get_logger
 
@@ -36,6 +37,7 @@ app = FastAPI(
 # ===== 挂载路由 =====
 app.include_router(chat_router)
 app.include_router(user_router)
+app.include_router(skill_router)
 logger.info("API 路由挂载完成")
 
 # ===== 挂载静态文件（前端） =====

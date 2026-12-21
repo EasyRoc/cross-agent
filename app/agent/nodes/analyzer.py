@@ -45,6 +45,7 @@ async def analyze_all_dimensions(state: dict) -> dict:
     raw_data = state.get("raw_data", [])
     feedback = state.get("feedback", "")
     iteration = state.get("iteration", 0)
+    instructions = params.get("instructions", "")
 
     product = params.get("product", "")
     time_range = params.get("time_range", "近30天")
@@ -102,6 +103,11 @@ async def analyze_all_dimensions(state: dict) -> dict:
                 dimension=dim,
                 raw_data=data_json,
             )
+
+        # SKILL 附加指令（用户自定义模板）：追加在维度 Prompt 尾部，
+        # 不改动共享模板；首析与反馈重析均生效
+        if instructions:
+            prompt += f"\n\n附加分析指令（用户自定义 SKILL，需重点落实）：\n{instructions}"
 
         try:
             result = await llm.chat(

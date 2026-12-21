@@ -510,6 +510,70 @@ def main():
           r.status_code == 200 and r.json().get("state") == "completed"
           and r.json().get("task_id") == ckpt_task_id, r.text)
 
+    # ===== 21. 自定义分析 SKILL：CRUD + LLM 命中模板覆盖分析参数 =====
+    r = c.get(BASE + "/api/skills")
+    check("未登录获取 SKILL 列表返回 401", r.status_code == 401, f"got {r.status_code}")
+    r = c.get(BASE + "/api/skills", headers={"Authorization": f"Bearer {token_a}"})
+    skills = r.json().get("skills", []) if r.status_code == 200 else []
+    preset_names = {s.get("name") for s in skills}
+    check("预置 SKILL 已初始化（5 个）",
+          r.status_code == 200 and {"爆款挖掘", "竞品监控", "设计趋势", "市场洞察", "用户画像"} <= preset_names,
+          str(preset_names))
+
+    r = c.post(BASE + "/api/skills", headers={"Authorization": f"Bearer {token_a}"}, json={
+        "name": "电商大促复盘", "description": "大促活动效果复盘",
+        "platforms": ["淘宝", "tavily", "不存在平台"], "dimensions": ["价格带", "非法维度"],
+        "instructions": "重点对比活动前后的销量与价格变化"})
+    # 平台宽松消毒（未知平台由 tavily 兜底，仅剔除系统保留值 tavily）；
+    # 维度严格枚举过滤（下游按维度 fan-out，非法维度会产生垃圾分析）
+    check("创建 SKILL 成功且 tavily/非法维度被过滤",
+          r.status_code == 200 and r.json()["skill"]["platforms"] == ["淘宝", "不存在平台"]
+          and r.json()["skill"]["dimensions"] == ["价格带"], r.text)
+    r = c.post(BASE + "/api/skills", headers={"Authorization": f"Bearer {token_a}"}, json={
+        "name": "电商大促复盘"})
+    check("重名创建返回 409", r.status_code == 409, f"got {r.status_code}")
+    r = c.post(BASE + "/api/skills", headers={"Authorization": f"Bearer {token_a}"}, json={
+        "name": "   "})
+    check("空名创建返回 400", r.status_code == 400, f"got {r.status_code}")
+
+    custom_id = ""
+    r = c.get(BASE + "/api/skills", headers={"Authorization": f"Bearer {token_a}"})
+    for s in r.json().get("skills", []):
+        if s.get("name") == "电商大促复盘":
+            custom_id = s["id"]
+    check("自定义 SKILL 出现在列表", bool(custom_id))
+    r = c.put(BASE + f"/api/skills/{custom_id}",
+              headers={"Authorization": f"Bearer {token_a}"}, json={
+                  "name": "电商大促复盘", "instructions": "更新后的复盘指令"})
+    check("更新 SKILL 成功", r.status_code == 200
+          and r.json()["skill"]["instructions"] == "更新后的复盘指令", r.text)
+    r = c.put(BASE + "/api/skills/not-exists",
+              headers={"Authorization": f"Bearer {token_a}"}, json={"name": "x"})
+    check("更新不存在的 SKILL 返回 404", r.status_code == 404, f"got {r.status_code}")
+
+    # SKILL 命中：LLM 意图识别返回 skill 名称 → 预设覆盖维度（3 项而非全维度）
+    ev = sse_post("/api/chat", {"content": "用爆款挖掘分析男式羽绒服", "session_id": "e2e_a10"},
+                  token=token_a)
+    skill_dims = [(d.get("dimension"), d.get("total"))
+                  for e, d in ev if e == "dimension"]
+    check("SKILL 分析到达概览", any(e == "overview" for e, d in ev), str(ev)[-200:])
+    check("SKILL 预设维度覆盖（total==3 而非全维度）",
+          bool(skill_dims) and all(t == 3 for _, t in skill_dims),
+          f"skill_dims={skill_dims}")
+    check("SKILL 维度为预设组合",
+          {n for n, _ in skill_dims} == {"爆款", "价格带", "购买动机"},
+          f"skill_dims={skill_dims}")
+    r = c.get(BASE + "/api/skills", headers={"Authorization": f"Bearer {token_a}"})
+    hot = next((s for s in r.json().get("skills", []) if s["name"] == "爆款挖掘"), {})
+    check("SKILL 命中后 use_count 递增", hot.get("use_count", 0) >= 1, str(hot)[:200])
+
+    r = c.delete(BASE + f"/api/skills/{custom_id}",
+                 headers={"Authorization": f"Bearer {token_a}"})
+    check("删除 SKILL 成功", r.status_code == 200, r.text)
+    r = c.delete(BASE + f"/api/skills/{custom_id}",
+                 headers={"Authorization": f"Bearer {token_a}"})
+    check("重复删除返回 404", r.status_code == 404, f"got {r.status_code}")
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

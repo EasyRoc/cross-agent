@@ -28,6 +28,7 @@ class AgentState(TypedDict):
     # ========== 分析任务 ==========
     intent: str                   # 意图识别结果：product_analysis / normal_chat
     intent_confidence: float      # 意图识别的置信度（0.0 ~ 1.0）
+    skill_name: str               # 意图识别命中的 SKILL 名称（无命中为空串）
     params: Optional[dict]        # 提取的分析参数（AnalysisParams 的字典形式）
     task_id: str                  # 任务 ID（指向 task manager 中的记录），需持久化用于 checkpoint 恢复后更新状态
     user_id: str                  # 用户 ID
@@ -54,6 +55,7 @@ INITIAL_STATE: AgentState = {
     "summary": "",                 # 无摘要
     "intent": "",                  # 未识别
     "intent_confidence": 0.0,      # 零置信度
+    "skill_name": "",              # 未命中 SKILL
     "params": None,                # 未提取参数
     "task_id": "",                 # 任务 ID（由 chat.py 运行时设置）
     "user_id": "",                 # 用户 ID
