@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     # ==================== 用户认证 ====================
     jwt_secret_key: str = "change-me-in-production"  # JWT 签名密钥，生产环境务必修改
     jwt_expire_hours: int = 24  # Token 过期时间（小时）
+    # 认证接口防爆破限流（进程内状态，重启清零；多 worker 部署各自计数）
+    login_max_failures: int = 5  # 同一 (IP, 用户名) 连续失败锁定阈值
+    login_lock_minutes: int = 15  # 登录锁定窗口（分钟），窗口过后自动解锁
+    register_rate_limit: int = 50  # 同一 IP 注册次数上限
+    register_window_minutes: int = 60  # 注册限流窗口（分钟）
 
     # ==================== 数据库 ====================
     auth_db_path: str = "data/auth.db"  # 用户认证数据库路径

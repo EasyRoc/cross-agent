@@ -574,6 +574,58 @@ def main():
                  headers={"Authorization": f"Bearer {token_a}"})
     check("重复删除返回 404", r.status_code == 404, f"got {r.status_code}")
 
+    # ===== 22. 认证接口防爆破限流：登录失败锁定 + 注册限频 =====
+    # 进程内状态：连续失败 >= 5 锁定 15 分钟（锁定期内凭据正确也拒绝，
+    # 不查库防时序探测）；成功登录清零；注册按 IP 限 50 次/小时。
+    r = c.post(BASE + "/api/register", json={"username": "bruteforce_user", "password": "right-pass"})
+    check("注册爆破测试用户", r.status_code == 200, r.text)
+
+    # 成功登录清零：失败 4 次 → 成功 → 再失败 4 次 → 正确密码仍可登录
+    # （若不清零，累计 8 次失败早已锁定）
+    r = c.post(BASE + "/api/register", json={"username": "clearcount_user", "password": "right-pass"})
+    check("注册清零测试用户", r.status_code == 200, r.text)
+    for i in range(4):
+        c.post(BASE + "/api/login",
+               json={"username": "clearcount_user", "password": "wrong-pass"})
+    r = c.post(BASE + "/api/login",
+               json={"username": "clearcount_user", "password": "right-pass"})
+    check("失败 4 次后正确密码仍可登录", r.status_code == 200, f"got {r.status_code}")
+    for i in range(4):
+        c.post(BASE + "/api/login",
+               json={"username": "clearcount_user", "password": "wrong-pass"})
+    r = c.post(BASE + "/api/login",
+               json={"username": "clearcount_user", "password": "right-pass"})
+    check("成功登录清零计数（再失败 4 次未锁定）", r.status_code == 200, f"got {r.status_code}")
+
+    for i in range(5):
+        r = c.post(BASE + "/api/login",
+                   json={"username": "bruteforce_user", "password": "wrong-pass"})
+        assert r.status_code == 401, f"第{i + 1}次失败登录应 401，got {r.status_code}"
+    check("连续 5 次失败登录均 401", True)
+    r = c.post(BASE + "/api/login",
+               json={"username": "bruteforce_user", "password": "wrong-pass"})
+    check("第 6 次失败登录返回 429", r.status_code == 429, f"got {r.status_code}, {r.text}")
+    r = c.post(BASE + "/api/login",
+               json={"username": "bruteforce_user", "password": "right-pass"})
+    check("锁定期内凭据正确仍 429（不查库防时序探测）", r.status_code == 429,
+          f"got {r.status_code}")
+    r = c.post(BASE + "/api/login",
+               json={"username": "e2e_user_a", "password": "pass1234"})
+    check("锁定按用户名隔离（他人正常登录）", r.status_code == 200, f"got {r.status_code}")
+
+    # 注册限频：既有用例已消耗少量配额，循环注册直到触发 429（阈值 50/小时/IP）
+    got_429 = False
+    for i in range(60):
+        r = c.post(BASE + "/api/register",
+                   json={"username": f"user_rl_{i}", "password": "pass1234"})
+        if r.status_code == 429:
+            got_429 = True
+            break
+    check("注册超限返回 429", got_429, f"循环 {i + 1} 次未触发")
+    r = c.post(BASE + "/api/register",
+               json={"username": "user_rl_extra", "password": "pass1234"})
+    check("窗口内继续注册仍 429", r.status_code == 429, f"got {r.status_code}")
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

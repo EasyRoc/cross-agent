@@ -17,9 +17,11 @@
 """
 
 import asyncio
+import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
-from fastapi import APIRouter, HTTPException, Header, Depends, Query
+from fastapi import APIRouter, HTTPException, Header, Depends, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
@@ -65,12 +67,84 @@ async def require_user(authorization: str = Header(""), token: str = "") -> dict
     return user
 
 
+# ==================== 认证接口防爆破限流 ====================
+# 进程内状态（单进程部署；重启清零，多 worker 各自计数——如实记录于 README）。
+# 登录：按 (IP, 用户名) 连续失败计数，达阈值锁定窗口期，锁定期内不查库
+# 直接 429（统一拒绝语义，顺带消除"用户是否存在"的时序探测面）；
+# 注册：按 IP 固定窗口限频，防批量刷号。
+
+_rate_lock = threading.RLock()
+# (ip, username) -> [连续失败次数, 首次失败时间戳]
+_login_failures: dict[tuple[str, str], list] = {}
+# ip -> [窗口内注册时间戳列表]
+_register_hits: dict[str, list] = {}
+
+
+def _prune_rate_state(now: float):
+    """惰性清理过期限流状态（调用方需持有 _rate_lock）"""
+    login_window = settings.login_lock_minutes * 60
+    for key in [k for k, v in _login_failures.items() if now - v[1] > login_window]:
+        del _login_failures[key]
+    reg_window = settings.register_window_minutes * 60
+    for ip in [ip for ip, ts in _register_hits.items() if not ts or now - ts[-1] > reg_window]:
+        del _register_hits[ip]
+
+
+def _client_ip(request: Request) -> str:
+    """取客户端 IP（无连接信息时退化为 unknown，仅影响限流粒度）"""
+    return request.client.host if request.client else "unknown"
+
+
+def _check_login_allowed(ip: str, username: str):
+    """登录前置限流检查：锁定期内直接 429（不触达 bcrypt）"""
+    now = time.time()
+    with _rate_lock:
+        _prune_rate_state(now)
+        entry = _login_failures.get((ip, username))
+        if entry and entry[0] >= settings.login_max_failures:
+            wait = int(settings.login_lock_minutes * 60 - (now - entry[1])) // 60 + 1
+            raise HTTPException(
+                status_code=429,
+                detail=f"登录尝试次数过多，请约 {wait} 分钟后再试",
+            )
+
+
+def _record_login_failure(ip: str, username: str):
+    """记录一次登录失败（首次失败起算锁定窗口）"""
+    now = time.time()
+    with _rate_lock:
+        entry = _login_failures.setdefault((ip, username), [0, now])
+        entry[0] += 1
+        entry[1] = min(entry[1], now) if entry[0] > 1 else now
+
+
+def _clear_login_failures(ip: str, username: str):
+    """登录成功：清零该键的失败计数"""
+    with _rate_lock:
+        _login_failures.pop((ip, username), None)
+
+
+def _check_and_record_register(ip: str):
+    """注册前置限流检查并占位计数：窗口内超限返回 429"""
+    now = time.time()
+    window = settings.register_window_minutes * 60
+    with _rate_lock:
+        _prune_rate_state(now)
+        hits = [t for t in _register_hits.get(ip, []) if now - t < window]
+        if len(hits) >= settings.register_rate_limit:
+            raise HTTPException(status_code=429, detail="注册过于频繁，请稍后再试")
+        hits.append(now)
+        _register_hits[ip] = hits
+
+
 # ==================== 用户路由 ====================
 
 
 @router.post("/register")
-async def register(req: RegisterRequest):
-    """用户注册"""
+async def register(request: Request, req: RegisterRequest):
+    """用户注册（同 IP 有频率限制，防批量刷号）"""
+    ip = _client_ip(request)
+    _check_and_record_register(ip)  # 先限流后校验，错误响应不泄露限流前状态
     if len(req.username) < 2:
         raise HTTPException(status_code=400, detail="用户名至少 2 个字符")
     if len(req.password) < 4:
@@ -88,18 +162,23 @@ async def register(req: RegisterRequest):
 
 
 @router.post("/login")
-async def login(req: LoginRequest):
-    """用户登录，返回 JWT token"""
+async def login(request: Request, req: LoginRequest):
+    """用户登录，返回 JWT token（连续失败触发锁定，防在线口令爆破）"""
+    ip = _client_ip(request)
+    username = req.username.strip()
+    _check_login_allowed(ip, username)
     if len(req.password.encode("utf-8")) > MAX_PASSWORD_BYTES:
         # 超长密码不可能匹配任何已注册哈希，提前返回 400 而非 401
         # （401 "凭据错误"会误导用户去改正用户名/密码本身）
         raise HTTPException(status_code=400, detail=f"密码过长（最多 {MAX_PASSWORD_BYTES} 字节）")
     try:
         result = await asyncio.to_thread(login_user, req.username, req.password)
-        logger.info("用户登录: %s", req.username)
-        return result
     except ValueError as e:
+        _record_login_failure(ip, username)
         raise HTTPException(status_code=401, detail=str(e))
+    _clear_login_failures(ip, username)
+    logger.info("用户登录: %s", req.username)
+    return result
 
 
 @router.get("/me")
