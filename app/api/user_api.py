@@ -13,6 +13,7 @@
   GET  /api/tasks/{id}/download/md   — 下载 Markdown 报告（需鉴权）
   GET  /api/tasks/{id}/download/pdf  — 下载 PDF 报告（需鉴权）
   GET  /api/tasks/{id}/download/zip  — 报告打包下载：md + 图表 + PDF（需鉴权）
+  POST /api/tasks/{id}/retry — 重试落盘失败的任务，恢复报告文件（需鉴权）
 """
 
 import asyncio
@@ -23,7 +24,9 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from app.auth import register_user, login_user, get_user_by_token, MAX_PASSWORD_BYTES
+from app.config import settings
 from app.memory.long_term import get_long_term_memory
+from app.report.generator import commit_report_files
 from app.task.manager import TaskManager
 from app.logger import get_logger
 
@@ -175,6 +178,61 @@ async def download_report(task_id: str, fmt: str, token: str = Query(""), user: 
     filepath = Path(path)
     media_type = "application/octet-stream" if fmt == "pdf" else "text/markdown"
     return FileResponse(path=str(filepath), filename=filepath.name, media_type=media_type)
+
+
+@router.post("/tasks/{task_id}/retry")
+async def retry_task(task_id: str, user: dict = Depends(require_user)):
+    """重试落盘失败的任务：把保留在 reports 根目录的源文件重新提交进用户目录
+
+    报告文件落盘失败时源文件原地保留、任务记录保存源路径（status=failed），
+    排除磁盘满/权限等临时故障后重试即可恢复，无需重跑数分钟的分析。
+    """
+    manager = TaskManager()
+    task = await asyncio.to_thread(manager.get_task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if task["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="无权访问此任务")
+    # 仅"落盘失败"任务可重试：failed 且记录了 md 源路径（chat.py 失败分支写入）
+    if task["status"] != "failed" or not task.get("report_md_path"):
+        raise HTTPException(status_code=400, detail="该任务不支持重试")
+
+    md_src = task["report_md_path"]
+    pdf_src = task.get("report_pdf_path", "")
+    if not Path(md_src).exists() or (pdf_src and not Path(pdf_src).exists()):
+        raise HTTPException(status_code=400, detail="报告源文件已丢失，无法重试")
+
+    md_stem = Path(md_src).stem
+    # 图表落盘失败时仍留在 reports 根目录，按报告文件名派生规则重新收集
+    report_root = Path(md_src).parent
+    chart_paths = sorted(str(p) for p in report_root.glob(f"{md_stem}_chart_*.png"))
+
+    user_dir = Path(settings.report_output_dir) / user["id"]
+    try:
+        user_dir.mkdir(parents=True, exist_ok=True)
+        # 同步磁盘 I/O 放线程池；并发双击重试也幂等（copy+replace 结果一致）
+        md_dest, pdf_dest = await asyncio.to_thread(
+            commit_report_files, md_src, pdf_src, chart_paths, user_dir
+        )
+    except OSError as e:
+        logger.error("任务重试落盘失败: task=%s, %s", task_id, e, exc_info=True)
+        # 任务保持 failed 并刷新错误信息，用户可再次重试
+        await asyncio.to_thread(
+            manager.update_task, task_id, error_message=f"报告文件保存失败: {e}"
+        )
+        raise HTTPException(status_code=500, detail="报告文件保存失败，请稍后再次重试")
+
+    await asyncio.to_thread(
+        manager.update_task,
+        task_id,
+        status="completed",
+        progress='{"step": "completed"}',
+        report_md_path=str(md_dest),
+        report_pdf_path=str(pdf_dest) if pdf_dest else "",
+        error_message="",
+    )
+    logger.info("任务重试成功: task=%s", task_id)
+    return {"message": "重试成功，报告已恢复", "task_id": task_id, "status": "completed"}
 
 
 def _build_report_zip(md_path: str, pdf_path: str, chart_paths: list[str]) -> bytes:

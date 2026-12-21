@@ -181,6 +181,7 @@ APP_PORT=8000
 | `/api/memory` | GET | 长期记忆摘要：偏好/分析历史/反馈历史（需鉴权） |
 | `/api/tasks` · `/api/tasks/{id}` | GET | 任务列表 / 详情（需鉴权） |
 | `/api/tasks/{id}/download/md` · `/pdf` · `/zip` | GET | 报告下载 / 打包下载 md+图表+PDF（需鉴权，支持 `?token=` 参数） |
+| `/api/tasks/{id}/retry` | POST | 重试落盘失败的任务：源文件重新提交进用户目录并转已完成（需鉴权；仅"failed 且已记录源路径"的任务可重试） |
 
 请求体示例：
 

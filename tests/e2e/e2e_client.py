@@ -412,6 +412,69 @@ def main():
     check("畸形参数下确认仍生成报告（主流程不中断）",
           any(e == "report_ready" for e, d in ev), str(ev)[-200:])
 
+    # ===== 19. 落盘失败任务重试：源文件保留 → 任务列表一键恢复 =====
+    # 用同名文件占住用户目录，使用户目录 mkdir 失败 → 报告落盘走优雅 failed
+    # 分支（SSE 流正常收尾），源文件保留在 reports 根目录；解除阻塞后经
+    # retry 端点恢复为 completed 且可下载。
+    import io
+    import zipfile
+    report_root = Path(os.environ.get("E2E_REPORT_DIR", ""))
+    r = c.post(BASE + "/api/register", json={"username": "e2e_user_retry", "password": "pass1234"})
+    check("注册重试用户", r.status_code == 200, r.text)
+    r = c.post(BASE + "/api/login", json={"username": "e2e_user_retry", "password": "pass1234"})
+    token_r = r.json().get("token", "")
+    check("登录重试用户", bool(token_r))
+    r = c.get(BASE + "/api/me", headers={"Authorization": f"Bearer {token_r}"})
+    uid_r = r.json().get("user", {}).get("id", "")
+    check("重试用户可取 user_id", bool(uid_r), r.text)
+
+    blocker = report_root / uid_r
+    blocker.write_text("占位：阻断用户目录创建", encoding="utf-8")
+    ev = sse_post("/api/chat", {"content": "重试测试分析", "session_id": "e2e_a8"}, token=token_r)
+    check("落盘失败前分析正常到达概览", any(e == "overview" for e, d in ev), str(ev)[-200:])
+    ev = sse_post("/api/chat/decide",
+                  {"session_id": "e2e_a8", "action": "confirm"}, token=token_r)
+    check("落盘失败收到 error 事件且流正常收尾",
+          any(e == "error" and "保存失败" in d.get("content", "") for e, d in ev), str(ev)[-300:])
+    check("落盘失败不返回 report_ready",
+          not any(e == "report_ready" for e, d in ev), str(ev)[-300:])
+    r = c.get(BASE + "/api/tasks", headers={"Authorization": f"Bearer {token_r}"})
+    tasks_r = [t for t in r.json().get("tasks", []) if t.get("status") == "failed"]
+    check("落盘失败任务状态为 failed 且记录源路径",
+          len(tasks_r) == 1 and tasks_r[0].get("report_md_path", "").endswith(".md")
+          and "保存失败" in tasks_r[0].get("error_message", ""), r.text[:300])
+    retry_task_id = tasks_r[0]["id"] if tasks_r else ""
+
+    r = c.post(BASE + f"/api/tasks/{retry_task_id}/retry",
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("越权重试他人任务返回 403", r.status_code == 403, f"got {r.status_code}")
+
+    blocker.unlink(missing_ok=True)  # 解除阻塞，模拟临时故障（磁盘满/权限）已排除
+    r = c.post(BASE + f"/api/tasks/{retry_task_id}/retry",
+               headers={"Authorization": f"Bearer {token_r}"})
+    check("解除阻塞后重试成功转 completed",
+          r.status_code == 200 and r.json().get("status") == "completed", r.text)
+    r = c.get(BASE + f"/api/tasks/{retry_task_id}",
+              headers={"Authorization": f"Bearer {token_r}"})
+    t = r.json().get("task", {})
+    md_dest = t.get("report_md_path", "")
+    check("重试后报告已移入用户目录",
+          md_dest.startswith(str(report_root / uid_r)) and Path(md_dest).is_file(), r.text[:300])
+    r = c.get(BASE + f"/api/tasks/{retry_task_id}/download/md",
+              headers={"Authorization": f"Bearer {token_r}"})
+    check("重试后 md 可下载且含图表小节",
+          r.status_code == 200 and "数据可视化" in r.text, f"got {r.status_code}")
+    r = c.get(BASE + f"/api/tasks/{retry_task_id}/download/zip",
+              headers={"Authorization": f"Bearer {token_r}"})
+    zip_names = zipfile.ZipFile(io.BytesIO(r.content)).namelist() if r.status_code == 200 else []
+    check("重试后 zip 含 md 与图表",
+          r.status_code == 200 and any(n.endswith(".md") for n in zip_names)
+          and any(n.endswith(".png") for n in zip_names),
+          f"got {r.status_code}, names={zip_names}")
+    r = c.post(BASE + f"/api/tasks/{retry_task_id}/retry",
+               headers={"Authorization": f"Bearer {token_r}"})
+    check("completed 任务重试返回 400", r.status_code == 400, f"got {r.status_code}")
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

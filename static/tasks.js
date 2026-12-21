@@ -132,6 +132,10 @@ async function renderTaskList(page = 1, append = false) {
         <button onclick="downloadTaskReport('${t.id}','pdf')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📥 PDF</button>
         <button onclick="downloadTaskReport('${t.id}','zip')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">📦 ZIP</button>`;
     }
+    // 落盘失败的任务：源文件仍保留，可一键重试恢复（report_md_path 由失败分支写入）
+    if (t.status === 'failed' && t.report_md_path) {
+      html += `<button onclick="retryTask('${t.id}')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">🔄 重试</button>`;
+    }
     // 所有任务均可删除（包括进行中卡住的任务）
     html += `<button onclick="deleteTask('${t.id}')" style="margin-left:auto;background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:12px;padding:2px 6px;" title="删除">🗑️</button>`;
     html += '</div></div>';
@@ -202,6 +206,20 @@ async function deleteTask(taskId) {
   const data = await apiRequest(`/api/tasks/${taskId}`, { method: 'DELETE' });
   if (data) {
     renderTaskList();
+  }
+}
+
+// 重试落盘失败的任务：源文件重新提交进用户目录，成功后刷新列表
+async function retryTask(taskId) {
+  // apiRequest 对非 401 错误也返回 JSON（如 {detail}），须按业务字段判断成败
+  const data = await apiRequest(`/api/tasks/${taskId}/retry`, { method: 'POST' });
+  if (data && data.status === 'completed') {
+    alert('重试成功，报告已恢复');
+    renderTaskList();
+  } else if (data && data.detail) {
+    alert(`重试失败：${data.detail}`);
+  } else {
+    alert('重试失败，请稍后重试');
   }
 }
 

@@ -10,6 +10,7 @@ PDF 转换依赖 weasyprint 库；转换失败时返回空路径（报告仍提�
 """
 
 import re
+import shutil
 
 import markdown
 from pathlib import Path
@@ -144,6 +145,70 @@ th {{ background: #f3f4f6; }}
             return ""
 
         return str(filepath)
+
+
+def commit_report_files(
+    md_path: str, pdf_path: str | None, chart_paths: list[str], user_dir: Path
+) -> tuple[Path, Path | None]:
+    """把报告文件复制进用户目录后提交（copy-then-commit，替代逐文件 move）
+
+    md/pdf 为必需交付物，严格原子：先全部复制为临时文件，任一失败则清理
+    半成品并抛 OSError（源文件原地保留，数据不丢，可人工恢复）；全部复制
+    成功后才 rename 到正式文件名并删除源文件——不会出现"报告已移走而
+    任务记录无路径"的孤儿。落盘失败的任务可凭任务记录中的源路径
+    （report_md_path/report_pdf_path）经重试端点恢复。
+
+    图表为增强内容，逐个 best-effort：单个复制失败只记 warning（对应图片
+    裂图），不阻塞报告交付。
+
+    同步 I/O（含磁盘写），异步调用方必须以 asyncio.to_thread 包裹。
+
+    Returns:
+        (md 新路径, pdf 新路径或 None)
+
+    Raises:
+        OSError: md/pdf 复制失败（源文件保留）
+    """
+    staged: list[tuple[Path, Path]] = []  # (临时文件, 正式目标)
+    try:
+        for src in (md_path, pdf_path):
+            if not src:
+                continue
+            src_path = Path(src)
+            dest = user_dir / src_path.name
+            tmp = user_dir / f".{src_path.name}.tmp"
+            shutil.copyfile(src_path, tmp)
+            staged.append((tmp, dest))
+    except OSError:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+        raise
+
+    md_dest = pdf_dest = None
+    for tmp, dest in staged:
+        tmp.replace(dest)
+        if dest.suffix == ".pdf":
+            pdf_dest = dest
+        else:
+            md_dest = dest
+
+    # 提交已成功，删除源文件属清理性质：失败只记日志，不影响交付
+    for src in (md_path, pdf_path):
+        if src:
+            try:
+                Path(src).unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("报告源文件清理失败（不影响交付）: %s", e)
+
+    for chart in chart_paths:
+        src_path = Path(chart)
+        try:
+            shutil.copyfile(src_path, user_dir / src_path.name)
+            src_path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("报告图表复制失败（报告不含该图）: %s", e)
+
+    return md_dest, pdf_dest
 
 
 # ==================== 全局单例 ====================
