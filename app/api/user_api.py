@@ -28,7 +28,7 @@ from pydantic import BaseModel
 from app.auth import register_user, login_user, get_user_by_token, MAX_PASSWORD_BYTES
 from app.config import settings
 from app.memory.long_term import get_long_term_memory
-from app.report.generator import commit_report_files
+from app.report.generator import commit_report_files, collect_report_assets
 from app.task.manager import TaskManager
 from app.logger import get_logger
 
@@ -281,10 +281,9 @@ async def retry_task(task_id: str, user: dict = Depends(require_user)):
     if not Path(md_src).exists() or (pdf_src and not Path(pdf_src).exists()):
         raise HTTPException(status_code=400, detail="报告源文件已丢失，无法重试")
 
-    md_stem = Path(md_src).stem
-    # 图表落盘失败时仍留在 reports 根目录，按报告文件名派生规则重新收集
-    report_root = Path(md_src).parent
-    chart_paths = sorted(str(p) for p in report_root.glob(f"{md_stem}_chart_*.png"))
+    # 报告配套图片（图表 + 商品图）落盘失败时仍留在 reports 根目录，
+    # 按报告文件名派生规则重新收集
+    chart_paths = collect_report_assets(md_src)
 
     user_dir = Path(settings.report_output_dir) / user["id"]
     try:
@@ -334,9 +333,8 @@ async def _download_report_zip(task: dict):
         raise HTTPException(status_code=404, detail="报告文件不存在")
 
     md_stem = Path(md_path).stem
-    # 图表文件名由报告文件名派生（{stem}_chart_*.png），与 md 同目录
-    report_dir = Path(md_path).parent
-    chart_paths = sorted(str(p) for p in report_dir.glob(f"{md_stem}_chart_*.png"))
+    # 报告配套图片（图表 + 商品图）由报告文件名派生，与 md 同目录
+    chart_paths = collect_report_assets(md_path)
 
     pdf_path = task.get("report_pdf_path", "")
     payload = await asyncio.to_thread(_build_report_zip, md_path, pdf_path, chart_paths)

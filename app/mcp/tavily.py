@@ -147,16 +147,25 @@ class TavilyMCP(BaseMCP):
         logger.info("Tavily 搜索: query=%s, time_range=%s", query, time_range)
 
         # 调用 Tavily API（SDK 为同步实现，放入线程池避免阻塞事件循环）
+        # include_images：响应附带商品图片 URL（需求计划 1.2 图片来源）
         try:
             response = await asyncio.to_thread(
                 self.client.search,
                 query=f"{query} 商品 市场 分析 趋势",
                 search_depth="advanced",
                 max_results=limit,
+                include_images=True,
                 time_range=t_range,
             )
             results = response.get("results", [])
-            logger.info("Tavily 返回 %d 条结果", len(results))
+            # 图片 URL 暂存到首个商品的 tags（图片归属到具体商品的元数据
+            # Tavily 不提供，报告侧只按 URL 下载展示，不参与分析维度统计）
+            image_urls = [
+                img if isinstance(img, str) else str(img.get("url", ""))
+                for img in (response.get("images") or [])
+            ]
+            image_urls = [u for u in image_urls if u.startswith(("http://", "https://"))]
+            logger.info("Tavily 返回 %d 条结果、%d 张图片", len(results), len(image_urls))
         except Exception as e:
             logger.error("Tavily API 调用失败: %s", e)
             return []
@@ -202,6 +211,11 @@ class TavilyMCP(BaseMCP):
                 description=item.get("description", ""),
                 tags=_normalize_tags(item.get("tags")),
             ))
+
+        # 商品图片 URL 暂存进首个商品的 tags，随数据流入报告侧下载嵌入
+        # （无商品时图片无处挂载，直接丢弃）
+        if products and image_urls:
+            products[0].tags.extend(image_urls[:3])
 
         return products
 

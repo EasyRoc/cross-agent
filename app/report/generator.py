@@ -94,7 +94,11 @@ class ReportGenerator:
             if not img_path.is_relative_to(self.output_dir.resolve()) or not img_path.is_file():
                 return match.group(0)
             data = base64.b64encode(img_path.read_bytes()).decode()
-            return f'<img alt="{alt}" src="data:image/png;base64,{data}" style="max-width:100%;">'
+            # mime 按引用后缀映射（商品图可能是 jpg/webp），未识别按 png
+            mime = {
+                ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+            }.get(img_path.suffix.lower(), "image/png")
+            return f'<img alt="{alt}" src="data:{mime};base64,{data}" style="max-width:100%;">'
 
         return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", replace, md_content)
 
@@ -145,6 +149,29 @@ th {{ background: #f3f4f6; }}
             return ""
 
         return str(filepath)
+
+
+def collect_report_assets(md_path: str) -> list[str]:
+    """按报告文件名派生规则收集其配套图片（统计图表 + 商品实物图）
+
+    图表 {stem}_chart_*.png、商品图 {stem}_img_*.{png,jpg,webp}，与 md
+    同目录（reports 根目录或用户目录）；供落盘提交、重试恢复、zip 打包
+    三处统一使用，避免派生规则散落多处。
+
+    Args:
+        md_path: 报告 md 文件路径（所在目录即图片目录）
+
+    Returns:
+        图片文件路径列表（chart 在前、img 在后，各自按名称排序）
+    """
+    src = Path(md_path)
+    stem = src.stem
+    chart = sorted(str(p) for p in src.parent.glob(f"{stem}_chart_*.png"))
+    imgs = sorted(
+        str(p) for p in src.parent.glob(f"{stem}_img_*")
+        if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+    )
+    return chart + imgs
 
 
 def commit_report_files(

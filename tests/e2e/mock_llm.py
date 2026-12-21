@@ -7,14 +7,22 @@
   查询改写 / 12 维分析 / 质量审核（首轮故意不通过）/ 概览 / 报告
 - /v1/embeddings 返回 1024 维固定向量
 """
+import base64
 import json
+import os
 import re
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 app = FastAPI()
 state = {"chat_requests": 0, "quality_reviews": 0}
+
+MOCK_PORT = int(os.environ.get("E2E_MOCK_PORT", "9377"))
+# 1x1 透明 PNG，供商品图片下载链路（需求计划 1.2）
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 
 
 def intent_of(prompt: str) -> str:
@@ -58,7 +66,8 @@ def products() -> list:
     return [
         {"name": f"测试衬衫A{i}", "price": 99.0 + i * 120, "category": "男装",
          "material": "纯棉", "color": ["白", "蓝", "灰"][i % 3], "style": "商务",
-         "target_audience": "男性", "description": f"mock 商品{i}", "tags": ["爆款", "夏季"]}
+         "target_audience": "男性", "description": f"mock 商品{i}",
+         "tags": ["爆款", "夏季", f"http://127.0.0.1:{MOCK_PORT}/images/mock_{i}.png"]}
         for i in range(5)
     ]
 
@@ -138,6 +147,12 @@ async def chat_completions(request: Request):
         "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     }
+
+
+@app.get("/images/{name}")
+async def image(name: str):
+    """商品图片端点：tags 携带的图片 URL 指向此处，验证下载嵌入链路"""
+    return Response(content=TINY_PNG, media_type="image/png")
 
 
 @app.post("/v1/embeddings")

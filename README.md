@@ -12,7 +12,7 @@
 | **多源数据采集** | RAG（Milvus 混合检索）+ Tavily 网络检索 + LLM 兜底生成 |
 | **12 维分析** | 爆款/配色/价格带/品类/材质/风格/人群/购买动机/痛点/使用场景/购买路径/生命周期 |
 | **并行分析** | 12 个维度通过 `asyncio.gather` 并行调用 LLM，秒级完成 |
-| **报告生成** | 固定模板的 Markdown 报告，支持 PDF 导出与 ZIP 打包（md + 图表） |
+| **报告生成** | 固定模板的 Markdown 报告，支持 PDF 导出与 ZIP 打包（md + 统计图表 + 商品实物图） |
 | **Human-in-the-Loop** | 生成概览 → 用户确认/反馈 → 迭代改进 → 输出终稿 |
 | **流式输出** | LLM 推理结果逐 token 推送到前端，实时展示 |
 | **记忆管理** | 短期记忆（滑动窗口 20 条）+ 滚动摘要记忆（溢出内容 LLM 压缩后持续注入上下文） |
@@ -182,7 +182,7 @@ APP_PORT=8000
 | `/api/skills` | GET · POST | SKILL 模板列表（预置 5 个）/ 创建（重名 409，需鉴权）；侧栏卡片支持点击填充、创建、编辑、删除 |
 | `/api/skills/{id}` | PUT · DELETE | 更新 / 删除 SKILL（需鉴权）；分析时经 LLM 意图识别按名称命中，预设平台/维度/时间覆盖参数，附加指令注入分析 Prompt。预置 SKILL 删除后进程重启会自动恢复 |
 | `/api/tasks` · `/api/tasks/{id}` | GET | 任务列表 / 详情（需鉴权） |
-| `/api/tasks/{id}/download/md` · `/pdf` · `/zip` | GET | 报告下载 / 打包下载 md+图表+PDF（需鉴权，支持 `?token=` 参数） |
+| `/api/tasks/{id}/download/md` · `/pdf` · `/zip` | GET | 报告下载 / 打包下载 md+图表+商品图+PDF（需鉴权，支持 `?token=` 参数） |
 | `/api/tasks/{id}/retry` | POST | 重试落盘失败的任务：源文件重新提交进用户目录并转已完成（需鉴权；仅"failed 且已记录源路径"的任务可重试） |
 
 请求体示例：
@@ -267,7 +267,9 @@ cross-agent/
 │   │   └── manager.py        # SQLite 任务 CRUD
 │   │
 │   └── report/               # 报告生成
-│       └── generator.py      # Markdown/PDF 生成
+│       ├── generator.py      # Markdown/PDF 生成 + 配套图片收集
+│       ├── charts.py         # 统计图表（matplotlib）
+│       └── image_fetcher.py  # 商品实物图片下载（tags 图片 URL → 落盘嵌入）
 │
 ├── static/                   # 前端静态文件
 │   ├── index.html            # 主页面
@@ -341,7 +343,7 @@ cross-agent/
 | **P2** | 摘要记忆接入 | ✅ |
 | **P2** | Milvus 初始化 + 数据导入 | ⬜ |
 | **P2** | 各电商平台 MCP 对接 | ⬜ |
-| **P2** | 报告嵌入图片（图表 + 商品图） | ⬜ |
+| **P2** | 报告嵌入图片（图表 + 商品图） | ✅ |
 | **P2** | OSS 文件上传 | ⬜ |
 | **P3** | 跨会话长期记忆 | ⬜ |
 | **P3** | 测试覆盖 | ⬜ |

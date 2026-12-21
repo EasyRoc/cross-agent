@@ -651,6 +651,44 @@ def main():
           any(e == "done" and d.get("intent") == "normal_chat" for e, d in ev),
           reply[:100])
 
+    # ===== 24. 商品实物图片：采集数据图片 URL 下载嵌入报告（需求计划 1.2） =====
+    # mock 兜底商品 tags 携带本机 /images/ URL → 报告节点下载落盘 →
+    # md 相对路径引用 → zip 打包 → PDF base64 内嵌。
+    # 第 21 节 SKILL 分析停在决策点，任务仍占用 user_a 唯一活跃名额，
+    # 先硬终止释放（同时覆盖 terminate 对 running 任务的语义）。
+    r = c.post(BASE + "/api/chat/terminate",
+               json={"session_id": "e2e_a10"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("终止残留 SKILL 分析释放活跃任务名额", r.status_code == 200, r.text)
+    import io as _io
+    import zipfile as _zipfile
+    ev = sse_post("/api/chat",
+                  {"content": "商品图片测试男装分析", "session_id": "e2e_a11"}, token=token_a)
+    check("商品图分析正常到达概览",
+          any(e == "overview" for e, d in ev), str(ev)[-200:])
+    ev = sse_post("/api/chat/decide",
+                  {"session_id": "e2e_a11", "action": "confirm"}, token=token_a)
+    rp9 = next((d for e, d in ev if e == "report_ready"), {})
+    check("商品图分析确认后生成报告", bool(rp9.get("markdown_url")), str(ev)[-200:])
+    r = c.get(BASE + rp9.get("markdown_url", ""))
+    md9 = r.text if r.status_code == 200 else ""
+    img_refs = re.findall(r"!\[[^\]]*\]\(([^)]+_img_[^)]+\.(?:png|jpg|webp))\)", md9)
+    check("报告含商品图片展示小节且引用 >=1 张图",
+          "商品图片展示" in md9 and len(img_refs) >= 1,
+          f"status={r.status_code}, refs={img_refs}")
+    r = c.get(BASE + rp9.get("markdown_url", "").replace("/download/md", "/download/zip"))
+    img_in_zip = []
+    if r.status_code == 200 and r.content[:2] == b"PK":
+        img_in_zip = [n for n in _zipfile.ZipFile(_io.BytesIO(r.content)).namelist()
+                      if "_img_" in n]
+    check("商品图片随 zip 打包（zip 内含 _img_ 文件）", len(img_in_zip) >= 1,
+          f"status={r.status_code}, names={img_in_zip}")
+    pdf_url9 = rp9.get("pdf_url", "")
+    r = c.get(BASE + pdf_url9) if pdf_url9 else None
+    check("PDF 可下载（或环境未装 weasyprint 时 pdf_url 为空）",
+          r is None or (r.status_code == 200 and r.content[:4] == b"%PDF"),
+          f"status={getattr(r, 'status_code', None)}")
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

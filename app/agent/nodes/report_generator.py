@@ -96,6 +96,24 @@ async def final_report_generator_node(state: dict) -> dict:
         report += chart_section
         logger.info("报告已追加图表小节: %s", chart_files)
 
+    # 商品实物图片：从采集数据 tags 提取图片 URL 下载到报告目录（需求计划 1.2），
+    # 相对路径引用与图表同模式；下载 best-effort，失败不含小节
+    try:
+        from app.report.generator import get_report_generator
+        from app.report.image_fetcher import fetch_product_images
+        img_files = await fetch_product_images(
+            raw_data, get_report_generator().output_dir, filename
+        )
+    except Exception as e:
+        img_files = []
+        logger.warning("商品图片获取失败（报告不含商品图）: %s", e)
+    if img_files:
+        img_section = "\n\n## 商品图片展示\n\n" + "\n\n".join(
+            f"![商品图 {i + 1}]({name})" for i, name in enumerate(img_files)
+        )
+        report += img_section
+        logger.info("报告已追加商品图片小节: %s", img_files)
+
     # 长期记忆：记录本次分析并沉淀平台/维度偏好（SQLite 写入放入线程池）
     user_id = state.get("user_id", "")
     if user_id:

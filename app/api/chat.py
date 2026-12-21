@@ -47,7 +47,7 @@ from app.memory.short_term import ShortTermMemory
 from app.memory.rolling_summary import RollingSummary
 from app.memory.long_term import get_long_term_memory
 from app.memory.skill_store import get_available_skills_text
-from app.report.generator import get_report_generator, commit_report_files
+from app.report.generator import get_report_generator, commit_report_files, collect_report_assets
 from app.agent.prompts import INTENT_PROMPT
 from app.auth import get_user_by_token
 from app.task.manager import TaskManager
@@ -422,11 +422,8 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                 if current_task_id and state_values.get("user_id"):
                     manager = TaskManager()
                     user_dir = Path(settings.report_output_dir) / state_values["user_id"]
-                    chart_paths = [
-                        str(p) for p in Path(settings.report_output_dir).glob(
-                            f"{report_filename}_chart_*.png"
-                        )
-                    ]
+                    # 报告配套图片（统计图表 + 商品实物图）随报告一并提交
+                    chart_paths = collect_report_assets(md_path)
                     try:
                         # mkdir 也在原子提交内：目录创建失败同样走优雅 failed
                         # 分支，而不是炸掉整条 SSE 流
