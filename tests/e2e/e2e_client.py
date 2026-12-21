@@ -475,6 +475,41 @@ def main():
                headers={"Authorization": f"Bearer {token_r}"})
     check("completed 任务重试返回 400", r.status_code == 400, f"got {r.status_code}")
 
+    # ===== 20. 终态 checkpoint 清理：任务完结即删线程数据，防 checkpoint 库膨胀 =====
+    # 每次分析在 checkpoint 库留 9-16 行完整状态 JSON；completed/terminated 后
+    # 必须清零，waiting_decision 必须保留（重启恢复依赖）。
+    import sqlite3
+    ckpt_db = os.environ.get("E2E_CHECKPOINT_DB", "")
+
+    def ckpt_rows(session: str) -> int:
+        conn = sqlite3.connect(ckpt_db)
+        try:
+            return conn.execute(
+                "SELECT COUNT(*) FROM checkpoints WHERE thread_id=?", (session,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    check("checkpoint 库存在（runner 已导出路径）", bool(ckpt_db) and Path(ckpt_db).is_file(),
+          f"E2E_CHECKPOINT_DB={ckpt_db}")
+    ev = sse_post("/api/chat", {"content": "checkpoint清理测试分析", "session_id": "e2e_a9"},
+                  token=token_a)
+    check("新分析到达概览", any(e == "overview" for e, d in ev), str(ev)[-200:])
+    check("等待决策时 checkpoint 保留（重启恢复依赖）", ckpt_rows("e2e_a9") > 0,
+          f"rows={ckpt_rows('e2e_a9')}")
+    ev = sse_post("/api/chat/decide",
+                  {"session_id": "e2e_a9", "action": "confirm"}, token=token_a)
+    ckpt_task_id = next((d.get("task_id") for e, d in ev
+                         if e == "task_status" and d.get("status") == "completed"), "")
+    check("确认后任务 completed", bool(ckpt_task_id), str(ev)[-200:])
+    check("completed 后 checkpoint 行数清零", ckpt_rows("e2e_a9") == 0,
+          f"rows={ckpt_rows('e2e_a9')}")
+    r = c.get(BASE + "/api/chat/session/e2e_a9",
+              headers={"Authorization": f"Bearer {token_a}"})
+    check("checkpoint 清理后 session 恢复仍为 completed（任务记录锚定）",
+          r.status_code == 200 and r.json().get("state") == "completed"
+          and r.json().get("task_id") == ckpt_task_id, r.text)
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

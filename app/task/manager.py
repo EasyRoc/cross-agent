@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     product_name TEXT NOT NULL,
+    session_id TEXT DEFAULT '',
     status TEXT DEFAULT 'pending',
     progress TEXT DEFAULT '',
     report_md_path TEXT DEFAULT '',
@@ -90,6 +91,7 @@ def _get_shared_conn(db_path: Path) -> sqlite3.Connection:
         conn.execute(TASKS_TABLE_SQL)
         conn.execute(TASKS_INDEX_SQL)
         conn.execute(TASKS_LIST_INDEX_SQL)
+        _migrate_schema(conn)
         try:
             conn.execute(TASKS_ACTIVE_UNIQUE_SQL)
         except sqlite3.OperationalError:
@@ -100,6 +102,18 @@ def _get_shared_conn(db_path: Path) -> sqlite3.Connection:
         _conn_path = str(db_path)
         logger.info("任务数据库连接就绪: %s（WAL 已启用）", db_path)
         return _conn
+
+
+def _migrate_schema(conn: sqlite3.Connection):
+    """旧库轻量迁移：补齐后加的列（幂等，建表 SQL 已含新列时无操作）
+
+    SQLite 的 ALTER TABLE 仅支持 ADD COLUMN，够用于追加场景；
+    在 _conn_lock 内调用，无并发风险。
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    if "session_id" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN session_id TEXT DEFAULT ''")
+        logger.info("任务表迁移：新增 session_id 列")
 
 
 class TaskManager:
@@ -135,12 +149,26 @@ class TaskManager:
             ).fetchone()
             return dict(row) if row else None
 
-    def create_task(self, user_id: str, product_name: str) -> str:
+    def get_task_by_session(self, user_id: str, session_id: str) -> dict | None:
+        """按会话 ID 查用户任务（取最近一条，供会话恢复端点在 checkpoint
+        已清理后锚定终态）"""
+        if not session_id:
+            return None
+        with _conn_lock:
+            row = self._conn().execute(
+                "SELECT * FROM tasks WHERE user_id=? AND session_id=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user_id, session_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_task(self, user_id: str, product_name: str, session_id: str = "") -> str:
         """创建新任务
 
         Args:
             user_id: 用户 ID
             product_name: 商品名称
+            session_id: 关联的会话 ID（用于终态后定位并清理 checkpoint）
 
         Returns:
             任务 ID
@@ -153,8 +181,8 @@ class TaskManager:
         with _conn_lock:
             try:
                 self._conn().execute(
-                    "INSERT INTO tasks (id, user_id, product_name) VALUES (?, ?, ?)",
-                    (task_id, user_id, product_name),
+                    "INSERT INTO tasks (id, user_id, product_name, session_id) VALUES (?, ?, ?, ?)",
+                    (task_id, user_id, product_name, session_id),
                 )
                 self._conn().commit()
             except sqlite3.IntegrityError:

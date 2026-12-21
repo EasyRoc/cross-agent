@@ -19,6 +19,7 @@ MOCK_PORT="${E2E_MOCK_PORT:-9377}"
 APP_PORT="${E2E_APP_PORT:-8123}"
 BASE_URL="http://127.0.0.1:$APP_PORT"
 export E2E_REPORT_DIR="$WORK_DIR/reports"   # 供 e2e_client 校验报告图表文件落盘
+export E2E_CHECKPOINT_DB="$WORK_DIR/checkpoints.db"   # 供 e2e_client 断言终态 checkpoint 清理
 FAILURES=0
 
 cleanup() {

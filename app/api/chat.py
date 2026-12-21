@@ -184,6 +184,7 @@ async def _chat_stream(content: str, session_id: str, token: str):
             manager.create_task,
             user_id=current_user["id"],
             product_name=content[:50],
+            session_id=session_id,
         )
         await asyncio.to_thread(
             manager.update_task, current_task_id, status=TaskManager.STATUS_RUNNING
@@ -257,6 +258,7 @@ async def _chat_stream(content: str, session_id: str, token: str):
                 TaskManager().update_task,
                 current_task_id, status="failed", error_message=str(e),
             )
+        await _cleanup_checkpoint(session_id)
         yield _sse("error", {"content": f"分析过程出错: {str(e)}"})
 
 
@@ -308,6 +310,8 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                 TaskManager().update_task,
                 current_task_id, status=TaskManager.STATUS_TERMINATED,
             )
+        # 图已执行到 END，不会再写 checkpoint，可直接清理
+        await _cleanup_checkpoint(session_id)
         logger.info("用户终止分析 (session=%s)", session_id)
         return
 
@@ -331,6 +335,9 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
         # 图经 terminated 路由（reject 达最大迭代、非法 action）直接到 END，
         # 不产生任何更新事件——必须兜底收尾，否则任务永久 running、前端永久挂起。
         saw_terminal = False
+        # 任务到终态后需清理 checkpoint；删除必须等 astream 循环结束——
+        # 图到达 END 时 LangGraph 还会写入终局 checkpoint，提前删会留下残行
+        checkpoint_dirty = False
         async for mode, chunk in graph.astream(Command(resume=resume_data), config, stream_mode=["updates", "custom"]):
             # 自定义事件：维度级进度（reject 重新分析时也会经过 analyzer）
             if mode == "custom":
@@ -407,6 +414,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                             report_md_path=md_path,
                             report_pdf_path=pdf_path or "",
                         )
+                        checkpoint_dirty = True
                         yield _sse("error", {"content": "报告文件保存失败，可在任务列表重试恢复"})
                         saw_terminal = True
                         continue
@@ -419,6 +427,9 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                         report_md_path=str(md_user_path),
                         report_pdf_path=str(pdf_user_path) if pdf_user_path else "",
                     )
+                    # 任务已到终态：标记待清理（等 astream 结束后执行，
+                    # 避免删后图写入 END 终局 checkpoint 留残行）
+                    checkpoint_dirty = True
 
                     yield _sse("task_status", {
                         "task_id": current_task_id,
@@ -453,6 +464,10 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                         })
                     yield _sse("report_ready", payload)
 
+        # astream 已结束：图不会再写 checkpoint，统一清理终态残留
+        if checkpoint_dirty:
+            await _cleanup_checkpoint(session_id)
+
         # 兜底：流正常结束但没有任何终局事件 → 图走了 terminated 路由到 END
         # （reject 达最大迭代上限 / 非法 action）。显式同步任务状态并通知前端，
         # 避免任务永久 running、前端永久挂起。
@@ -463,6 +478,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                     TaskManager().update_task,
                     current_task_id, status=TaskManager.STATUS_TERMINATED,
                 )
+            await _cleanup_checkpoint(session_id)
             yield _sse("terminated", {"content": "已达最大迭代轮次，分析已终止"})
 
     except Exception as e:
@@ -472,6 +488,7 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
                 TaskManager().update_task,
                 current_task_id, status="failed", error_message=str(e),
             )
+        await _cleanup_checkpoint(session_id)
         yield _sse("error", {"content": f"处理决策时出错: {str(e)}"})
 
 
@@ -587,6 +604,13 @@ async def get_session_state(session_id: str, raw_request: Request):
         snapshot = None
 
     if not snapshot or not snapshot.values:
+        # 终态会话的 checkpoint 已清理（防库膨胀）：completed 的恢复语义
+        # 由任务记录锚定（任务创建时记录了 session_id）
+        task = await asyncio.to_thread(
+            TaskManager().get_task_by_session, current_user["id"], session_id
+        )
+        if task and task["status"] == TaskManager.STATUS_COMPLETED:
+            return {"state": "completed", "task_id": task["id"]}
         return {"state": "idle"}
 
     owner_id = (snapshot.values or {}).get("user_id", "")
@@ -630,6 +654,27 @@ async def download_report(filename: str):
 
 # ==================== 辅助函数 ====================
 
+
+
+async def _cleanup_checkpoint(session_id: str):
+    """删除会话的 checkpoint（任务到达终态后调用，防 checkpoint 库无界膨胀）
+
+    每次分析在 checkpoint 库写入逐超步的完整状态 JSON（含 raw_data、
+    analysis_results、全部消息，实测每次分析 9-16 行），报告与任务状态
+    在任务库/文件系统中已有持久副本，终态后 checkpoint 不再有用。
+    best-effort：失败只记 warning，不影响交付。
+
+    注意：仅任务终态（completed/failed/terminated）调用；
+    waiting_decision（等待决策）会话必须保留以支持重启恢复。
+    """
+    if not session_id:
+        return
+    try:
+        graph = await get_analysis_graph()
+        await graph.checkpointer.adelete_thread(session_id)
+        logger.info("已清理终态会话 checkpoint: %s", session_id)
+    except Exception as e:
+        logger.warning("清理会话 %s 的 checkpoint 失败: %s", session_id, e)
 
 
 async def _update_task_progress(task_id: str | None, step: str):
