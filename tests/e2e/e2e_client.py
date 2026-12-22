@@ -839,6 +839,32 @@ def main():
     check("删除后任务列表不再包含该任务",
           all(t.get("id") != gid for t in r.json().get("tasks", [])), r.text[:200])
 
+    # ===== 27. 删除任务文件清理：终态任务删除后报告文件不滞留磁盘 =====
+    # 文件生命周期随任务记录：删除只删记录会让 md/pdf/图表/商品图永留
+    # 用户目录（不可达不可清理）；删除成功后应同步 best-effort 清理。
+    ev = sse_post("/api/chat",
+                  {"content": "文件清理测试分析", "session_id": "e2e_a15"}, token=token_a)
+    check("文件清理：分析到达概览",
+          any(e == "overview" for e, d in ev), str(ev)[-200:])
+    ev = sse_post("/api/chat/decide",
+                  {"session_id": "e2e_a15", "action": "confirm"}, token=token_a)
+    check("文件清理：确认生成报告",
+          any(e == "report_ready" for e, d in ev), str(ev)[-200:])
+    r = c.get(BASE + "/api/tasks?page_size=100", headers={"Authorization": f"Bearer {token_a}"})
+    t27 = next((t for t in r.json().get("tasks", [])
+                if t.get("product_name", "").startswith("文件清理测试")), None)
+    check("文件清理：拿到完成任务及报告路径",
+          t27 is not None and t27.get("report_md_path"), str(t27)[:200])
+    md_file = Path(t27["report_md_path"]) if t27 else None
+    check("文件清理：删除前报告文件在盘",
+          md_file is not None and md_file.is_file(), str(md_file))
+    r = c.delete(BASE + f"/api/tasks/{t27['id']}", headers={"Authorization": f"Bearer {token_a}"})
+    check("文件清理：删除终态任务成功", r.status_code == 200, r.text)
+    # 按 stem 前缀检查零残留：md/pdf/图表 _chart_*/商品图 _img_* 同前缀
+    leftovers = sorted(str(p) for p in md_file.parent.glob(md_file.stem + "*") if p.is_file())
+    check("文件清理：删除后报告与配套图片零残留",
+          not leftovers, f"leftovers={leftovers}")
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

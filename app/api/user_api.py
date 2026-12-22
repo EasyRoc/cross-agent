@@ -235,6 +235,34 @@ async def get_task(task_id: str, user: dict = Depends(require_user)):
     return {"task": task}
 
 
+def _delete_report_files(task: dict) -> None:
+    """best-effort 清理任务的报告文件（md/pdf + 派生的图表/商品图）
+
+    文件生命周期随任务记录：记录删除后 report_md_path/report_pdf_path
+    指向的文件与按报告文件名派生规则收集的配套图片一并清理（completed
+    在用户子目录、failed 源文件在 reports 根目录，collect_report_assets
+    按文件所在目录派生、两处通用）。仅删除报告输出目录内的文件（防路径
+    穿越）；单项失败只记告警（磁盘残留无害），不影响删除结果。
+    同步磁盘 I/O，调用方必须以 asyncio.to_thread 包裹。
+    """
+    root = Path(settings.report_output_dir).resolve()
+    md_path = task.get("report_md_path", "") or ""
+    paths = [md_path, task.get("report_pdf_path", "") or ""]
+    if md_path:
+        paths += collect_report_assets(md_path)
+    for p in paths:
+        if not p:
+            continue
+        try:
+            resolved = Path(p).resolve()
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                continue
+            resolved.unlink()
+            logger.info("任务报告文件已清理: %s", resolved)
+        except OSError as e:
+            logger.warning("任务报告文件清理失败（忽略）: %s, %s", p, e)
+
+
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, user: dict = Depends(require_user)):
     """删除任务（仅终态任务可删：进行中任务须先终止）"""
@@ -253,6 +281,8 @@ async def delete_task(task_id: str, user: dict = Depends(require_user)):
     ok = await asyncio.to_thread(manager.delete_task, task_id, user["id"])
     if not ok:
         raise HTTPException(status_code=404, detail="任务不存在或无权删除")
+    # 文件生命周期随任务记录：记录已删，报告文件同步清理（best-effort）
+    await asyncio.to_thread(_delete_report_files, task)
     return {"message": "任务已删除"}
 
 
