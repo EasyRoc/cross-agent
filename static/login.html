@@ -183,10 +183,16 @@ async function doLogin() {
     // 登录成功，保存 token（key 与 tasks.js 保持一致）
     localStorage.setItem('agent_token', data.token);
     localStorage.setItem('agent_user', JSON.stringify(data.user));
-    // 支持 ?return= 回跳（仅接受站内相对路径，防开放重定向）
+    // 支持 ?return= 回跳（仅接受站内相对路径，防开放重定向）。
+    // startsWith('/') 单独判断挡不住两类绕过：协议相对 URL "//evil.com"
+    // 会被浏览器解析为外部主机；"\evil.com" 在部分浏览器中 \ 规范化为 /
+    // 同样跳出站内——两者必须显式拒绝，不满足一律回退首页
     const params = new URLSearchParams(window.location.search);
     const returnUrl = params.get('return') || '/';
-    window.location.href = returnUrl.startsWith('/') ? returnUrl : '/';
+    const safeReturn = (
+      returnUrl.startsWith('/') && !returnUrl.startsWith('//') && !returnUrl.includes('\\')
+    ) ? returnUrl : '/';
+    window.location.href = safeReturn;
     return false;
 
   } catch (e) {
