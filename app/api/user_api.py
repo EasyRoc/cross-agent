@@ -237,8 +237,19 @@ async def get_task(task_id: str, user: dict = Depends(require_user)):
 
 @router.delete("/tasks/{task_id}")
 async def delete_task(task_id: str, user: dict = Depends(require_user)):
-    """删除任务"""
+    """删除任务（仅终态任务可删：进行中任务须先终止）"""
     manager = TaskManager()
+    task = await asyncio.to_thread(manager.get_task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if task["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="无权访问此任务")
+    # 状态守卫：删除 pending/running 任务不会停止执行中的图——完成时
+    # update_task 命中 0 行，报告文件已移入用户目录而无任务记录（孤儿），
+    # 且行被删后每用户单活跃唯一索引失效、可双图并发。卡住任务的出口
+    # 是终止（/api/chat/terminate），终止转终态后方可删除
+    if task["status"] in (TaskManager.STATUS_PENDING, TaskManager.STATUS_RUNNING):
+        raise HTTPException(status_code=409, detail="任务进行中，请先终止后再删除")
     ok = await asyncio.to_thread(manager.delete_task, task_id, user["id"])
     if not ok:
         raise HTTPException(status_code=404, detail="任务不存在或无权删除")

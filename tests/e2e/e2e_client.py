@@ -811,6 +811,34 @@ def main():
     check("断连终态化后新分析可达概览",
           any(e == "overview" for e, d in ev), str(ev)[-200:])
 
+    # ===== 26. 删除任务状态守卫：进行中任务不可删（防孤儿文件与并发图） =====
+    # 缺陷行为：删除 running 任务不停止执行中的图——完成时 update_task
+    # 命中 0 行，报告文件已移入用户目录而无任务记录（孤儿），且行被删后
+    # 每用户单活跃唯一索引失效、可双图并发。
+    # 前置清理：第 25 节的分析停在决策点，占住用户活跃名额
+    r = c.post(BASE + "/api/chat/terminate", json={"session_id": "e2e_a13"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("删除守卫前置：第 25 节决策点分析已终止", r.status_code == 200, r.text)
+    ev = sse_post("/api/chat",
+                  {"content": "删除守卫测试分析", "session_id": "e2e_a14"}, token=token_a)
+    check("删除守卫：分析到达概览（任务进行中）",
+          any(e == "overview" for e, d in ev), str(ev)[-200:])
+    gid = next((d.get("task_id") for e, d in ev
+                if e == "task_status" and d.get("task_id")), None)
+    check("删除守卫：拿到进行中任务 ID", bool(gid), str(ev)[-200:])
+    r = c.delete(BASE + f"/api/tasks/{gid}", headers={"Authorization": f"Bearer {token_a}"})
+    check("进行中任务删除被拒（409）",
+          r.status_code == 409 and "终止" in r.json().get("detail", ""), r.text)
+    r = c.post(BASE + "/api/chat/terminate", json={"session_id": "e2e_a14"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("删除守卫：终止后任务转 terminated",
+          r.status_code == 200 and r.json().get("status") == "terminated", r.text)
+    r = c.delete(BASE + f"/api/tasks/{gid}", headers={"Authorization": f"Bearer {token_a}"})
+    check("终态任务可删除", r.status_code == 200, r.text)
+    r = c.get(BASE + "/api/tasks?page_size=100", headers={"Authorization": f"Bearer {token_a}"})
+    check("删除后任务列表不再包含该任务",
+          all(t.get("id") != gid for t in r.json().get("tasks", [])), r.text[:200])
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")

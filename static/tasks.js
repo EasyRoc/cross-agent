@@ -136,8 +136,11 @@ async function renderTaskList(page = 1, append = false) {
     if (t.status === 'failed' && t.report_md_path) {
       html += `<button onclick="retryTask('${t.id}')" class="btn btn-outline" style="padding:3px 10px;font-size:12px;">🔄 重试</button>`;
     }
-    // 所有任务均可删除（包括进行中卡住的任务）
-    html += `<button onclick="deleteTask('${t.id}')" style="margin-left:auto;background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:12px;padding:2px 6px;" title="删除">🗑️</button>`;
+    // 删除按钮：仅终态任务可删——进行中任务先终止（删除运行中任务不停图，
+    // 会产生孤儿报告文件并绕过每用户单活跃约束；后端 409 兜底）
+    if (t.status !== 'pending' && t.status !== 'running') {
+      html += `<button onclick="deleteTask('${t.id}')" style="margin-left:auto;background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:12px;padding:2px 6px;" title="删除">🗑️</button>`;
+    }
     html += '</div></div>';
   }
   fragment.innerHTML = html;
@@ -204,7 +207,10 @@ function escapeHtml(str) {
 async function deleteTask(taskId) {
   if (!confirm('确定要删除此任务吗？')) return;
   const data = await apiRequest(`/api/tasks/${taskId}`, { method: 'DELETE' });
-  if (data) {
+  if (data && data.detail) {
+    // 409（任务进行中）/404 等：把后端原因亮给用户（对齐 retryTask 模式）
+    alert(`删除失败：${data.detail}`);
+  } else if (data) {
     renderTaskList();
   }
 }
