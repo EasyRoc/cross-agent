@@ -196,7 +196,8 @@ function handleMessage(msg) {
       break;
 
     case 'done':
-      // 流式结束
+      // 流式结束：先同步刷出残余缓冲再收尾（rAF 可能尚未触发）
+      flushTokenBuffer();
       if (STATE.currentStreamMsg) {
         STATE.currentStreamMsg.classList.remove('streaming');
         STATE.currentStreamMsg = null;
@@ -277,7 +278,8 @@ function handleMessage(msg) {
     case 'error':
       removeTyping();
       hideStopButton();
-      // 收尾未完成的流式消息，避免残留 streaming 样式
+      // 收尾未完成的流式消息：先刷出已收到的部分文本再摘 streaming 样式
+      flushTokenBuffer();
       if (STATE.currentStreamMsg) {
         STATE.currentStreamMsg.classList.remove('streaming');
         STATE.currentStreamMsg = null;
@@ -306,6 +308,8 @@ function handleMessage(msg) {
       // 复位侧边栏与输入区，与 decide 终止流结束的收尾保持一致
       removeTyping();
       hideStopButton();
+      // 先刷出残余缓冲再收尾流式消息（与 done/error 同理）
+      flushTokenBuffer();
       if (STATE.currentStreamMsg) {
         STATE.currentStreamMsg.classList.remove('streaming');
         STATE.currentStreamMsg = null;
@@ -356,6 +360,8 @@ function sendMessage() {
   input.disabled = true;
   document.getElementById('sendBtn').disabled = true;
 
+  // 新流开始前丢弃任何残留缓冲（异常路径未清空时防止拼进新消息开头）
+  STATE.tokenBuffer = '';
   STATE.currentStreamMsg = null;
   addTyping();
   if (loggedIn) showSidebarParams(content);
@@ -394,6 +400,12 @@ function restoreDecisionCard() {
 function onStreamEnd() {
   // terminate 决策：后端不产生流事件，流结束即视为终止完成
   if (STATE.pendingDecision === 'terminate') {
+    // 本地 abort 中断流：与 terminated 事件同理，先刷缓冲再收尾流式消息
+    flushTokenBuffer();
+    if (STATE.currentStreamMsg) {
+      STATE.currentStreamMsg.classList.remove('streaming');
+      STATE.currentStreamMsg = null;
+    }
     STATE.pendingDecision = null;
     setDecisionBusy(false);
     removeTyping();
@@ -786,6 +798,16 @@ function scrollToBottom() {
   autoScroll(true);
 }
 
+// 同步刷出 token 缓冲：流结束/出错/终止路径在收尾前必须调用——最后一批
+// token 常与结束事件在同一网络分片到达，rAF 尚未触发时置空流式消息引用
+// 会让尾部字符滞留缓冲丢失，并在下一轮输出时泄漏进新消息开头
+function flushTokenBuffer() {
+  if (!(STATE.currentStreamMsg && STATE.tokenBuffer)) return false;
+  STATE.currentStreamMsg.textContent += STATE.tokenBuffer;
+  STATE.tokenBuffer = '';
+  return true;
+}
+
 // 流式 token 缓冲刷新：requestAnimationFrame 节流，一帧最多写一次 DOM
 let _tokenFlushScheduled = false;
 function scheduleTokenFlush() {
@@ -793,11 +815,7 @@ function scheduleTokenFlush() {
   _tokenFlushScheduled = true;
   requestAnimationFrame(() => {
     _tokenFlushScheduled = false;
-    if (STATE.currentStreamMsg && STATE.tokenBuffer) {
-      STATE.currentStreamMsg.textContent += STATE.tokenBuffer;
-      STATE.tokenBuffer = '';
-      autoScroll();
-    }
+    if (flushTokenBuffer()) autoScroll();
   });
 }
 
