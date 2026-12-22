@@ -8,6 +8,7 @@
 import json
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -903,6 +904,34 @@ def main():
                headers={"Authorization": f"Bearer {token_a}"})
     check("terminate 钳制：超长 session_id 返回 400",
           r.status_code == 400 and "会话标识过长" in r.json().get("detail", ""), r.text[:200])
+
+    # ===== 29. 决策并发守卫：同一 interrupt 只允许一次 resume =====
+    # 并发 decide（双击/双端）都通过 snapshot.next 检查会各自 resume 同一
+    # 中断——同一分析双跑、双份报告文件。会话级锁串行化后，后到者重读
+    # 快照落入"不在等待决策"分支，仅一份报告落盘。
+    ev = sse_post("/api/chat",
+                  {"content": "并发决策守卫分析", "session_id": "e2e_a16"}, token=token_a)
+    check("并发守卫：分析到达概览",
+          any(e == "overview" for e, d in ev), str(ev)[-200:])
+    report_root = Path(os.environ.get("E2E_REPORT_DIR", ""))
+    md_before = sum(1 for _ in report_root.rglob("*.md"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(sse_post, "/api/chat/decide",
+                         {"session_id": "e2e_a16", "action": "confirm"}, token_a)
+        f2 = pool.submit(sse_post, "/api/chat/decide",
+                         {"session_id": "e2e_a16", "action": "confirm"}, token_a)
+        ev1, ev2 = f1.result(), f2.result()
+    ok1 = any(e == "report_ready" for e, d in ev1)
+    ok2 = any(e == "report_ready" for e, d in ev2)
+    check("并发守卫：恰好一次 resume 成功出报告",
+          ok1 != ok2, f"ok1={ok1} ok2={ok2}")
+    rejected = [ev for ev in (ev1, ev2)
+                if any(e == "error" and "等待决策" in d.get("content", "") for e, d in ev)]
+    check("并发守卫：另一请求被拒（不在等待决策）",
+          len(rejected) == 1, str(rejected)[:300])
+    md_after = sum(1 for _ in report_root.rglob("*.md"))
+    check("并发守卫：仅生成一份报告文件（无双跑产物）",
+          md_after - md_before == 1, f"md {md_before} -> {md_after}")
 
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]

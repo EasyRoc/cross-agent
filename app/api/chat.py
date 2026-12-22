@@ -321,7 +321,38 @@ async def _chat_stream(content: str, session_id: str, current_user: dict | None)
         yield _sse("error", {"content": f"分析过程出错: {str(e)}"})
 
 
+# ==================== 决策并发守卫 ====================
+# 会话级决策互斥：并发 decide（双击/双端）都会通过 snapshot.next 检查并
+# 各自 resume 同一 interrupt——同一分析双跑、双份报告文件、任务双写。
+# 锁覆盖"读快照 → 鉴权 → resume 完成"全程；后到者等锁后重读快照，
+# 自然落入"会话不在等待决策状态"分支被拒（无新错误语义）。
+_decide_locks: dict[str, asyncio.Lock] = {}
+_decide_lock_order: list[str] = []
+MAX_DECIDE_LOCKS = 500
+
+
+def _get_decide_lock(session_id: str) -> asyncio.Lock:
+    """取会话决策锁（LRU 上限防内存无限增长；淘汰跳过持锁中的锁）"""
+    if session_id not in _decide_locks:
+        _decide_locks[session_id] = asyncio.Lock()
+        _decide_lock_order.append(session_id)
+        if len(_decide_lock_order) > MAX_DECIDE_LOCKS:
+            for old in _decide_lock_order:
+                if not _decide_locks[old].locked():
+                    _decide_lock_order.remove(old)
+                    _decide_locks.pop(old, None)
+                    break
+    return _decide_locks[session_id]
+
+
 async def _decide_stream(session_id: str, action: str, feedback: str, token: str):
+    """处理用户决策：会话级互斥后委托（并发决策仅一次 resume 生效）"""
+    async with _get_decide_lock(session_id):
+        async for event in _decide_stream_locked(session_id, action, feedback, token):
+            yield event
+
+
+async def _decide_stream_locked(session_id: str, action: str, feedback: str, token: str):
     """处理用户决策：用 Command(resume=...) 恢复 LangGraph 执行。
 
     - confirm → 生成报告 → report_ready

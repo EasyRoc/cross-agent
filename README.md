@@ -173,7 +173,7 @@ APP_PORT=8000
 | 端点 | 方法 | 说明 |
 |------|------|------|
 | `/api/chat` | POST | 发送消息 / 发起分析，SSE 流式返回。输入校验：单条内容 ≤8000 字符（`CHAT_CONTENT_MAX_CHARS` 可覆盖）、会话标识 ≤64 字符，超长返回 400。匿名请求按 IP 固定窗口限流（`CHAT_ANON_RATE_LIMIT` 次 / `CHAT_ANON_WINDOW_MINUTES` 分钟，默认 30/60，超限返回 429；认证用户不受限） |
-| `/api/chat/decide` | POST | 概览决策（confirm/reject/terminate），SSE 流式返回。入参钳制：会话标识 ≤64 字符、反馈 ≤8000 字符，超长返回 400 |
+| `/api/chat/decide` | POST | 概览决策（confirm/reject/terminate），SSE 流式返回。入参钳制：会话标识 ≤64 字符、反馈 ≤8000 字符，超长返回 400。并发决策经会话级锁互斥：同一中断仅一次 resume 生效，后到者返回"不在等待决策"错误 |
 | `/api/chat/terminate` | POST | 硬终止当前分析：清理会话 checkpoint，仅 pending/running 任务标记 terminated（会话标识 ≤64 字符，超长返回 400） |
 | `/api/chat/session/{session_id}` | GET | 查询会话状态（刷新/重启后恢复界面，需鉴权）：waiting_decision 重建决策卡片 / completed 由任务记录锚定 / interrupted 提示分析已中断可发起新请求（断连或重启遗留的任务会被自动终态化，不占活跃名额） |
 | `/api/register` · `/api/login` | POST | 用户注册 / 登录（返回 JWT）。注册输入校验：用户名 2–30 字符、显示名 ≤50 字符（均自动剥离首尾空白，与登录侧 strip 比对一致）。防爆破限流：登录同一 (IP, 用户名) 连续失败 5 次锁定 15 分钟（进程内状态，重启清零；多 worker 各自计数），注册同 IP 限 50 次/小时 |
