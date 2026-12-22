@@ -23,6 +23,7 @@ const STATE = {
   overviewData: null,
   reportUrls: { md: '', mdName: '', pdf: '', pdfName: '' },
   analysisProgress: [],
+  analysisUiShown: false,  // 本次消息流是否已亮出分析侧边栏（闲聊不亮，见 ensureAnalysisSidebar）
   steps: [
     { id: 'params', label: '分析请求参数' },
     { id: 'collect', label: '采集商品数据' },
@@ -204,6 +205,11 @@ function handleMessage(msg) {
       }
       removeTyping();
       if (msg.intent === 'normal_chat') {
+        // 闲聊兜底复位：确保没有分析 UI 残留（终止按钮被点会经后端兜底
+        // 误杀同用户其他会话的分析，进度/参数卡则是假进度）
+        hideStopButton();
+        document.getElementById('analysisProgress').style.display = 'none';
+        document.getElementById('analysisParams').style.display = 'none';
         setProcessing(false);
         input.disabled = false;
         sendBtn.disabled = false;
@@ -213,6 +219,7 @@ function handleMessage(msg) {
 
     case 'status':
       // 状态提示
+      ensureAnalysisSidebar();
       removeTyping();
       if (STATE.pendingDecision) {
         // 决策请求已被后端接受，收起概览卡并清空反馈框
@@ -225,17 +232,20 @@ function handleMessage(msg) {
 
     case 'stage':
       // 阶段推进事件：由后端显式驱动进度条，替代中文子串匹配
+      ensureAnalysisSidebar();
       removeTyping();
       advanceToStep(msg.step);
       break;
 
     case 'params':
       // 后端真实分析参数推送（含 SKILL 预设覆盖结果）
+      ensureAnalysisSidebar();
       renderParams(msg);
       break;
 
     case 'dimension':
       // 维度级进度事件：逐维度点亮清单
+      ensureAnalysisSidebar();
       renderDimensionProgress(msg);
       break;
 
@@ -342,14 +352,12 @@ function sendMessage() {
   document.getElementById('reportCard').style.display = 'none';
   hideWelcome();
 
-  const loggedIn = getToken();
-  if (loggedIn) {
-    resetProgress();
-    showStopButton();
-  } else {
-    document.getElementById('analysisProgress').style.display = 'none';
-    document.getElementById('analysisParams').style.display = 'none';
-  }
+  // 分析侧边栏不预置：普通闲聊也会走这里，提前亮出"进度卡/参数占位/终止
+  // 按钮"既留下假进度残留，终止按钮还会经后端兜底误杀同用户其他会话的
+  // 分析。改为等首个分析事件到达时再亮出（ensureAnalysisSidebar）
+  STATE.analysisUiShown = false;
+  document.getElementById('analysisProgress').style.display = 'none';
+  document.getElementById('analysisParams').style.display = 'none';
 
   addMessage(content, 'user');
   input.value = '';
@@ -364,7 +372,6 @@ function sendMessage() {
   STATE.tokenBuffer = '';
   STATE.currentStreamMsg = null;
   addTyping();
-  if (loggedIn) showSidebarParams(content);
 
   sseFetch('/api/chat', { content, session_id: getSessionId() });
 }
@@ -440,6 +447,7 @@ function rejectAnalysis() {
   addMessage(feedback ? '已提交反馈，正在重新分析...' : '正在重新分析...', 'system');
   resetProgress();
   showStopButton();
+  STATE.analysisUiShown = true;  // 决策重跑确定是分析：急切亮出，ensure 变为空操作
   addTyping();
   sseFetch('/api/chat/decide', {
     session_id: getSessionId(),
@@ -476,8 +484,9 @@ async function terminateRunningAnalysis() {
   input.disabled = false;
   document.getElementById('sendBtn').disabled = false;
   const token = getToken();
+  let terminateOk = false;
   try {
-    await fetch('/api/chat/terminate', {
+    const resp = await fetch('/api/chat/terminate', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -485,14 +494,20 @@ async function terminateRunningAnalysis() {
       },
       body: JSON.stringify({ session_id: getSessionId(), action: 'terminate' }),
     });
+    terminateOk = resp.ok;
   } catch (e) {
     console.warn('[terminate] 终止请求失败:', e);
   }
-  // 终止即放弃该会话：服务端已删除该会话 checkpoint，轮转新 sessionId
-  // 避免后续请求与已清理的会话状态产生交集
+  // 终止即放弃该会话：本地流已中断（服务端检测到断连会取消图执行），
+  // 轮转新 sessionId 避免后续请求与已清理的会话状态产生交集
   STATE.sessionId = Date.now().toString(36) + '_' + Math.random().toString(36).substr(2, 6);
   sessionStorage.setItem('agent_session_id', STATE.sessionId);
-  addMessage('分析已终止，可以输入新请求。', 'system');
+  if (terminateOk) {
+    addMessage('分析已终止，可以输入新请求。', 'system');
+  } else {
+    // REST 终止失败：本地流虽已断开，任务状态未确认——不能谎报终止成功
+    addMessage('⚠️ 本地已中断分析流，但服务端状态同步失败，任务可能仍在运行，请稍后在任务列表确认。', 'error');
+  }
   input.focus();
 }
 
@@ -512,6 +527,17 @@ function startNewAnalysis() {
 }
 
 // ==================== 侧边栏：分析进度 ====================
+
+// 首个分析专属事件到达时才亮出分析侧边栏（进度卡 + 终止按钮 + 参数占位）。
+// advanceToStep 等渲染依赖 resetProgress 构建的步骤 DOM，故必须在各事件
+// 分支的既有渲染之前调用
+function ensureAnalysisSidebar() {
+  if (STATE.analysisUiShown || !getToken()) return;
+  STATE.analysisUiShown = true;
+  resetProgress();
+  showStopButton();
+  showSidebarParams();
+}
 
 function resetProgress() {
   STATE.analysisProgress = [];
