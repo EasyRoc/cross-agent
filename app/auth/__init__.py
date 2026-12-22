@@ -8,6 +8,7 @@
 - users: id, username, password_hash, display_name, created_at, last_login
 """
 
+import secrets
 import sqlite3
 import threading
 from pathlib import Path
@@ -21,6 +22,20 @@ from app.config import settings
 from app.logger import get_logger
 
 logger = get_logger(__name__)
+
+# JWT 签名密钥解析（进程内一次性）：未配置时按次启动生成随机密钥——安全
+# 默认，攻击者无法用公开默认值离线伪造任意用户 token。代价是重启后所有
+# 登录态失效（需重新登录）；显式配置 JWT_SECRET_KEY 的部署（含 e2e）不受
+# 影响。多 worker 部署各进程密钥不同，登录态仅对单进程有效（项目既定为
+# 单进程部署，与限流的进程内状态一致）。
+if settings.jwt_secret_key:
+    JWT_SECRET = settings.jwt_secret_key
+else:
+    JWT_SECRET = secrets.token_hex(32)
+    logger.warning(
+        "JWT_SECRET_KEY 未配置：使用本次启动的临时随机密钥，重启后所有登录态将失效；"
+        "生产环境请在 .env 配置固定密钥"
+    )
 
 USERS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS users (
@@ -98,7 +113,7 @@ def create_token(user_id: str) -> str:
         "iat": datetime.utcnow(),
         "exp": datetime.utcnow() + timedelta(hours=settings.jwt_expire_hours),
     }
-    return jwt.encode(payload, settings.jwt_secret_key, algorithm="HS256")
+    return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
 
 def verify_token(token: str) -> dict:
@@ -114,7 +129,7 @@ def verify_token(token: str) -> dict:
         jwt.ExpiredSignatureError: 令牌已过期
         jwt.InvalidTokenError: 令牌无效
     """
-    return jwt.decode(token, settings.jwt_secret_key, algorithms=["HS256"])
+    return jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
 
 
 # ==================== 用户操作 ====================

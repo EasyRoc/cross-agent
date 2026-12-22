@@ -63,7 +63,7 @@ stop_app() {
   unset APP_PID
 }
 
-echo "=== [1/4] 启动 mock LLM（端口 ${MOCK_PORT}）与隔离环境 $WORK_DIR ==="
+echo "=== [1/5] 启动 mock LLM（端口 ${MOCK_PORT}）与隔离环境 $WORK_DIR ==="
 # 端口预检：残留进程会让新 mock 起不来、回归跑到陈旧状态上
 for port in "$MOCK_PORT" "$APP_PORT"; do
   if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -75,7 +75,7 @@ done
 MOCK_PID=$!
 wait_http "http://127.0.0.1:$MOCK_PORT/" 15 || { echo "mock 启动失败"; exit 1; }
 
-echo "=== [2/4] 启动应用（端口 ${APP_PORT}）并运行基础回归 ==="
+echo "=== [2/5] 启动应用（端口 ${APP_PORT}）并运行基础回归 ==="
 start_app
 if E2E_BASE_URL="$BASE_URL" "$PY" "$SCRIPT_DIR/e2e_client.py"; then
   echo "--- 基础回归通过 ---"
@@ -84,7 +84,7 @@ else
   FAILURES=1
 fi
 
-echo "=== [3/4] 重启恢复场景：停在决策点 → 杀进程 → 重启 → 续决策 ==="
+echo "=== [3/5] 重启恢复场景：停在决策点 → 杀进程 → 重启 → 续决策 ==="
 # 基础回归末尾会打满注册限流配额（第 22 节），先重启应用让进程内限流
 # 状态清零，Phase A 的注册/登录才不受影响；随后 Phase B 再经历一次重启
 stop_app
@@ -104,5 +104,16 @@ else
   FAILURES=1
 fi
 
-echo "=== [4/4] 完成（工作目录 $WORK_DIR 保留供排查） ==="
+echo "=== [4/5] 未配置 JWT 密钥场景：按次启动随机密钥（重启后旧登录态失效） ==="
+# Phase C 自管两次应用启动（剔除 JWT_SECRET_KEY、复用工作目录的 auth.db），
+# 验证安全默认：漏配密钥时重启后旧 token 401、重新登录即可
+if E2E_BASE_URL="$BASE_URL" E2E_REPO_ROOT="$REPO_ROOT" E2E_WORK_DIR="$WORK_DIR" \
+   E2E_MOCK_PORT="$MOCK_PORT" "$PY" "$SCRIPT_DIR/restart_phase_c.py"; then
+  echo "--- JWT 随机回退通过 ---"
+else
+  echo "--- JWT 随机回退失败 ---"
+  FAILURES=1
+fi
+
+echo "=== [5/5] 完成（工作目录 $WORK_DIR 保留供排查） ==="
 exit "$FAILURES"

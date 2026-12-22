@@ -107,7 +107,7 @@ MILVUS_PORT=19530
 # OLLAMA_EMBEDDING_MODEL=dengcao/Qwen3-Embedding-4B:Q4_K_M   # 向量模型
 
 # === 用户认证 / JWT ===
-JWT_SECRET_KEY=your-secret-key-here              # 生产环境务必修改
+JWT_SECRET_KEY=your-secret-key-here              # 未配置则每次启动随机密钥（重启后需重新登录）；生产环境务必配置固定值
 JWT_EXPIRE_HOURS=24
 
 # === 服务配置 ===
@@ -176,7 +176,7 @@ APP_PORT=8000
 | `/api/chat/decide` | POST | 概览决策（confirm/reject/terminate），SSE 流式返回。入参钳制：会话标识 ≤64 字符、反馈 ≤8000 字符，超长返回 400。并发决策经会话级锁互斥：同一中断仅一次 resume 生效，后到者返回"不在等待决策"错误 |
 | `/api/chat/terminate` | POST | 硬终止当前分析：清理会话 checkpoint，仅 pending/running 任务标记 terminated（会话标识 ≤64 字符，超长返回 400） |
 | `/api/chat/session/{session_id}` | GET | 查询会话状态（刷新/重启后恢复界面，需鉴权）：waiting_decision 重建决策卡片 / completed 由任务记录锚定 / interrupted 提示分析已中断可发起新请求（断连或重启遗留的任务会被自动终态化，不占活跃名额） |
-| `/api/register` · `/api/login` | POST | 用户注册 / 登录（返回 JWT）。注册输入校验：用户名 2–30 字符、显示名 ≤50 字符（均自动剥离首尾空白，与登录侧 strip 比对一致）。防爆破限流：登录同一 (IP, 用户名) 连续失败 5 次锁定 15 分钟（进程内状态，重启清零；多 worker 各自计数），注册同 IP 限 50 次/小时 |
+| `/api/register` · `/api/login` | POST | 用户注册 / 登录（返回 JWT）。注册输入校验：用户名 2–30 字符、显示名 ≤50 字符（均自动剥离首尾空白，与登录侧 strip 比对一致）。防爆破限流：登录同一 (IP, 用户名) 连续失败 5 次锁定 15 分钟（进程内状态，重启清零；多 worker 各自计数），注册同 IP 限 50 次/小时。`JWT_SECRET_KEY` 未配置时按次启动生成随机密钥（安全默认，重启后登录态失效） |
 | `/api/me` | GET | 当前用户信息（需鉴权） |
 | `/api/memory` | GET | 长期记忆摘要：偏好/分析历史/反馈历史（需鉴权） |
 | `/api/skills` | GET · POST | SKILL 模板列表（预置 5 个）/ 创建（重名 409，需鉴权）；侧栏卡片支持点击填充、创建、编辑、删除 |

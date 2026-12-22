@@ -84,7 +84,10 @@ class Settings(BaseSettings):
     report_output_dir: str = "reports"  # 报告文件输出目录
 
     # ==================== 用户认证 ====================
-    jwt_secret_key: str = "change-me-in-production"  # JWT 签名密钥，生产环境务必修改
+    # JWT 签名密钥：未配置时按次启动生成随机密钥（安全默认——公开的默认值
+    # 无法再被用来离线伪造 token），代价是重启后所有登录态失效；生产环境
+    # 请在 .env 配置固定密钥
+    jwt_secret_key: str = ""
     jwt_expire_hours: int = 24  # Token 过期时间（小时）
     # 认证接口防爆破限流（进程内状态，重启清零；多 worker 部署各自计数）
     login_max_failures: int = 5  # 同一 (IP, 用户名) 连续失败锁定阈值

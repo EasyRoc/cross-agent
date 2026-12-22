@@ -79,7 +79,7 @@ async def startup():
                  settings.intent_model, settings.analysis_model, settings.report_model)
     logger.info("Milvus: %s:%s", settings.milvus_host, settings.milvus_port)
     logger.info("Tavily: %s", "已配置" if settings.tavily_api_key else "未配置（使用 LLM 兜底）")
-    logger.info("JWT 密钥: %s", "已配置" if settings.jwt_secret_key != "change-me-in-production" else "使用默认密钥（请修改）")
+    logger.info("JWT 密钥: %s", "已配置" if settings.jwt_secret_key else "未配置（本次启动使用临时随机密钥，重启后登录态失效）")
     logger.info("服务地址: http://%s:%s", settings.app_host, settings.app_port)
     logger.info("=" * 50)
 
