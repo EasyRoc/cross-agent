@@ -133,12 +133,20 @@ body {
 // ==================== 状态 ====================
 let isRegisterMode = false;
 
+// 提示区颜色状态单一来源：错误/中性回落 .error-msg 类默认红，仅注册
+// 成功提示为绿——此前成功分支染绿后无人复位，后续错误信息以绿色显示
+function showMsg(text, ok = false) {
+  const el = document.getElementById('errorMsg');
+  el.style.color = ok ? '#10b981' : '';
+  el.textContent = text;
+}
+
 function toggleMode() {
   isRegisterMode = !isRegisterMode;
   document.getElementById('formTitle').textContent = isRegisterMode ? '注册新账号，开始分析之旅' : '登录以管理你的分析任务';
   document.getElementById('loginBtn').textContent = isRegisterMode ? '注 册' : '登 录';
   document.getElementById('switchBtn').textContent = isRegisterMode ? '已有账号？登录' : '没有账号？注册';
-  document.getElementById('errorMsg').textContent = '';
+  showMsg('');
 }
 
 // ==================== 登录 / 注册 ====================
@@ -150,13 +158,13 @@ async function doLogin() {
   const btn = document.getElementById('loginBtn');
 
   if (!username || !password) {
-    errorMsg.textContent = '请输入用户名和密码';
+    showMsg('请输入用户名和密码');
     return false;
   }
 
   btn.disabled = true;
   btn.textContent = isRegisterMode ? '注册中...' : '登录中...';
-  errorMsg.textContent = '';
+  showMsg('');
 
   try {
     const endpoint = isRegisterMode ? '/api/register' : '/api/login';
@@ -168,15 +176,14 @@ async function doLogin() {
     const data = await resp.json();
 
     if (!resp.ok) {
-      errorMsg.textContent = data.detail || '操作失败';
+      showMsg(data.detail || '操作失败');
       return false;
     }
 
     if (isRegisterMode) {
       // 注册成功，切换到登录模式（toggleMode 内部会翻转 isRegisterMode）
       toggleMode();
-      errorMsg.style.color = '#10b981';
-      errorMsg.textContent = '注册成功！请登录';
+      showMsg('注册成功！请登录', true);
       return false;
     }
 
@@ -196,7 +203,7 @@ async function doLogin() {
     return false;
 
   } catch (e) {
-    errorMsg.textContent = '网络错误，请重试';
+    showMsg('网络错误，请重试');
     return false;
   } finally {
     btn.disabled = false;
