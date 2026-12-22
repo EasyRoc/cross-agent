@@ -113,24 +113,38 @@ async function saveSkill() {
     return;
   }
   const editing = Boolean(editingSkillId);
+  // 防连点：请求期间禁用保存按钮（双击会产生并发双 POST——创建场景
+  // 第二个命中重名 409，用户在成功提示后随即看到失败弹窗）
+  const btn = document.getElementById('skillSaveBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = editing ? '保存中...' : '创建中...';
+  }
   // apiRequest 对非 401 错误也返回 JSON（如 {detail}），按业务字段判断成败
-  const data = await apiRequest(
-    editing ? `/api/skills/${editingSkillId}` : '/api/skills',
-    {
-      method: editing ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    },
-  );
-  if (data && data.skill) {
-    editingSkillId = '';
-    toggleSkillForm(false);
-    clearSkillForm();
-    refreshSkillCard();
-  } else if (data && data.detail) {
-    alert(`${editing ? '保存' : '创建'}失败：${data.detail}`);
-  } else {
-    alert(`${editing ? '保存' : '创建'}失败，请稍后重试`);
+  try {
+    const data = await apiRequest(
+      editing ? `/api/skills/${editingSkillId}` : '/api/skills',
+      {
+        method: editing ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+    if (data && data.skill) {
+      editingSkillId = '';
+      toggleSkillForm(false);
+      clearSkillForm();
+      refreshSkillCard();
+    } else if (data && data.detail) {
+      alert(`${editing ? '保存' : '创建'}失败：${data.detail}`);
+    } else {
+      alert(`${editing ? '保存' : '创建'}失败，请稍后重试`);
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '保存';
+    }
   }
 }
 
