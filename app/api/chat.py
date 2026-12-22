@@ -33,6 +33,8 @@ SSE 事件：
 
 import asyncio
 import json
+import threading
+import time
 from pathlib import Path
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, Request
@@ -128,16 +130,15 @@ async def _remember(session_id: str, role: str, content: str) -> list[dict]:
 # ==================== 流式生成器 ====================
 
 
-async def _chat_stream(content: str, session_id: str, token: str):
-    """处理用户消息：普通对话直接流式回复，商品分析走 LangGraph。"""
+async def _chat_stream(content: str, session_id: str, current_user: dict | None):
+    """处理用户消息：普通对话直接流式回复，商品分析走 LangGraph。
+
+    current_user 由 /api/chat 端点前置解析（匿名限流需要先区分认证态）。
+    """
     llm = get_llm_client()
 
-    # ---------- Token 认证 ----------
-    current_user = None
-    if token:
-        current_user = await asyncio.to_thread(get_user_by_token, token)
-        if current_user:
-            logger.info("用户已认证: %s (session=%s)", current_user["username"], session_id)
+    if current_user:
+        logger.info("用户已认证: %s (session=%s)", current_user["username"], session_id)
 
     # ---------- 1. 快速意图识别 ----------
     try:
@@ -567,6 +568,37 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
 # ==================== SSE 端点 ====================
 
 
+# ==================== 匿名聊天限流 ====================
+# /api/chat 对未认证请求按 IP 固定窗口限频（成本防护：意图识别与普通
+# 对话直连 LLM 消耗付费配额）。认证用户不受限（账号可追溯，分析并发
+# 已由任务状态机约束）。进程内状态，重启清零；多 worker 各自计数。
+_chat_rate_lock = threading.RLock()
+# ip -> 窗口内匿名请求时间戳列表
+_chat_anon_hits: dict[str, list[float]] = {}
+
+
+def _prune_chat_rate_state(now: float):
+    """惰性清理过期限流状态（调用方需持有 _chat_rate_lock）"""
+    window = settings.chat_anon_window_minutes * 60
+    for ip in [k for k, ts in _chat_anon_hits.items() if not ts or now - ts[-1] > window]:
+        del _chat_anon_hits[ip]
+
+
+def _check_chat_rate_limit(ip: str):
+    """匿名聊天前置限流检查并占位计数：窗口内超限返回 429"""
+    if settings.chat_anon_rate_limit <= 0:
+        return
+    now = time.time()
+    window = settings.chat_anon_window_minutes * 60
+    with _chat_rate_lock:
+        _prune_chat_rate_state(now)
+        hits = [t for t in _chat_anon_hits.get(ip, []) if now - t < window]
+        if len(hits) >= settings.chat_anon_rate_limit:
+            raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+        hits.append(now)
+        _chat_anon_hits[ip] = hits
+
+
 # 会话 ID 长度上限（前端为 uuid/时间戳形态 ≤36 字符，64 为宽松钳制）
 MAX_SESSION_ID_CHARS = 64
 
@@ -574,6 +606,13 @@ MAX_SESSION_ID_CHARS = 64
 @router.post("/api/chat")
 async def chat(request: ChatRequest, raw_request: Request):
     """发送消息，返回 SSE 流。"""
+    token = _resolve_token(raw_request)
+    # 认证前置（terminate 端点同款模式）：匿名请求先限流后校验——错误
+    # 响应不泄露限流前状态，超长 payload 也要占限流名额（防廉价刷量）
+    current_user = await asyncio.to_thread(get_user_by_token, token) if token else None
+    if not current_user:
+        ip = raw_request.client.host if raw_request.client else "unknown"
+        _check_chat_rate_limit(ip)
     # 输入长度校验在流开始前完成：超长 400 以 JSON 返回，前端走既有
     # !resp.ok 错误分支展示；避免 MB 级字符串进入 prompt/历史/checkpoint
     if len(request.content) > settings.chat_content_max_chars:
@@ -583,9 +622,8 @@ async def chat(request: ChatRequest, raw_request: Request):
         )
     if len(request.session_id) > MAX_SESSION_ID_CHARS:
         raise HTTPException(status_code=400, detail="会话标识过长")
-    token = _resolve_token(raw_request)
     return StreamingResponse(
-        _chat_stream(request.content, request.session_id, token),
+        _chat_stream(request.content, request.session_id, current_user),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -598,6 +636,15 @@ async def chat(request: ChatRequest, raw_request: Request):
 @router.post("/api/chat/decide")
 async def decide(request: DecideRequest, raw_request: Request):
     """用户决策（confirm/reject），返回 SSE 流。"""
+    # 入参与 /api/chat 同规格钳制：feedback 整段进重分析 prompt 与长期
+    # 记忆，无上限会被用来放大 LLM 调用成本与 checkpoint 体积
+    if len(request.session_id) > MAX_SESSION_ID_CHARS:
+        raise HTTPException(status_code=400, detail="会话标识过长")
+    if len(request.feedback) > settings.chat_content_max_chars:
+        raise HTTPException(
+            status_code=400,
+            detail=f"反馈内容过长（最多 {settings.chat_content_max_chars} 字符）",
+        )
     token = _resolve_token(raw_request)
     return StreamingResponse(
         _decide_stream(request.session_id, request.action, request.feedback, token),
@@ -622,6 +669,9 @@ async def terminate(request: DecideRequest, raw_request: Request):
       直接终止之；空快照不含任何用户数据，删除不构成信息风险；
     - 仅 pending/running 任务标记 terminated，completed/failed 终态不可改写。
     """
+    # 会话标识与 decide 同规格钳制：超长 id 会进 checkpoint 线程 ID 与任务查询
+    if len(request.session_id) > MAX_SESSION_ID_CHARS:
+        raise HTTPException(status_code=400, detail="会话标识过长")
     token = _resolve_token(raw_request)
     current_user = await asyncio.to_thread(get_user_by_token, token) if token else None
     if not current_user:

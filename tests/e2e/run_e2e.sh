@@ -50,6 +50,7 @@ start_app() {
     MEMORY_DB_PATH="$WORK_DIR/memory.db" \
     REPORT_OUTPUT_DIR="$WORK_DIR/reports" \
     JWT_SECRET_KEY=e2e-secret \
+    CHAT_ANON_RATE_LIMIT=5 \
       exec "$UVICORN" app.main:app --host 127.0.0.1 --port "$APP_PORT"
   ) >>"$WORK_DIR/uvicorn.log" 2>&1 &
   APP_PID=$!

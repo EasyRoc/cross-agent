@@ -60,6 +60,10 @@ class Settings(BaseSettings):
 
     # ==================== 输入防护 ====================
     chat_content_max_chars: int = 8000  # 单条聊天/分析输入的最大字符数（防超大 payload 进入 prompt/历史/checkpoint）
+    # 匿名 /api/chat 按 IP 固定窗口限流（成本防护：意图识别与普通对话直连
+    # LLM 消耗付费配额；认证用户不受限）。进程内状态，重启清零；多 worker 各自计数
+    chat_anon_rate_limit: int = 30  # 窗口内匿名请求数上限，0 关闭限流
+    chat_anon_window_minutes: int = 60  # 匿名限流窗口（分钟）
 
     # ==================== Ollama 本地模型（降级方案） ====================
     # 当阿里百炼额度不足时自动降级到本地 Ollama 模型

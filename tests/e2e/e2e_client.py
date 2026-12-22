@@ -865,6 +865,45 @@ def main():
     check("文件清理：删除后报告与配套图片零残留",
           not leftovers, f"leftovers={leftovers}")
 
+    # ===== 28. 匿名聊天限流 + decide/terminate 入参钳制 =====
+    # /api/chat 对匿名请求按 IP 固定窗口限频（CHAT_ANON_RATE_LIMIT，runner
+    # 设 5）：先限流后校验——未超限的超长消息返回 400，超限后一律 429；
+    # 认证用户同 IP 不受限。置于末节：套件前部匿名用量仅第 4 节 1 次。
+    limit = int(os.environ.get("CHAT_ANON_RATE_LIMIT", "30"))
+    codes = []
+    for _ in range(limit + 2):
+        r = c.post(BASE + "/api/chat",
+                   json={"content": "超" * 8001, "session_id": "e2e_rl"})
+        codes.append(r.status_code)
+    check("匿名限流：未超限返回 400（先限流后校验）",
+          codes[0] == 400, str(codes))
+    check("匿名限流：超限后返回 429",
+          codes[-1] == 429 and 429 in codes, str(codes))
+    check("匿名限流：400→429 单调转换（无放行回跳）",
+          set(codes) <= {400, 429} and codes == sorted(codes),
+          str(codes))
+    r = c.post(BASE + "/api/chat", json={"content": "你好", "session_id": "e2e_rl"})
+    check("匿名限流：超限后正常匿名消息也 429",
+          r.status_code == 429 and "频繁" in r.json().get("detail", ""), r.text[:200])
+    ev = sse_post("/api/chat", {"content": "你好", "session_id": "e2e_rl_auth"}, token=token_a)
+    check("匿名限流：认证用户同 IP 不受限",
+          any(e == "done" and d.get("intent") == "normal_chat" for e, d in ev), str(ev)[-200:])
+    r = c.post(BASE + "/api/chat/decide",
+               json={"session_id": "e2e_rl", "action": "reject", "feedback": "超" * 8001},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("decide 钳制：超长 feedback 返回 400",
+          r.status_code == 400 and "反馈内容过长" in r.json().get("detail", ""), r.text[:200])
+    r = c.post(BASE + "/api/chat/decide",
+               json={"session_id": "s" * 65, "action": "confirm"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("decide 钳制：超长 session_id 返回 400",
+          r.status_code == 400 and "会话标识过长" in r.json().get("detail", ""), r.text[:200])
+    r = c.post(BASE + "/api/chat/terminate",
+               json={"session_id": "s" * 65, "action": "terminate"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("terminate 钳制：超长 session_id 返回 400",
+          r.status_code == 400 and "会话标识过长" in r.json().get("detail", ""), r.text[:200])
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")
