@@ -567,9 +567,22 @@ async def _decide_stream(session_id: str, action: str, feedback: str, token: str
 # ==================== SSE 端点 ====================
 
 
+# 会话 ID 长度上限（前端为 uuid/时间戳形态 ≤36 字符，64 为宽松钳制）
+MAX_SESSION_ID_CHARS = 64
+
+
 @router.post("/api/chat")
 async def chat(request: ChatRequest, raw_request: Request):
     """发送消息，返回 SSE 流。"""
+    # 输入长度校验在流开始前完成：超长 400 以 JSON 返回，前端走既有
+    # !resp.ok 错误分支展示；避免 MB 级字符串进入 prompt/历史/checkpoint
+    if len(request.content) > settings.chat_content_max_chars:
+        raise HTTPException(
+            status_code=400,
+            detail=f"消息过长（最多 {settings.chat_content_max_chars} 字符）",
+        )
+    if len(request.session_id) > MAX_SESSION_ID_CHARS:
+        raise HTTPException(status_code=400, detail="会话标识过长")
     token = _resolve_token(raw_request)
     return StreamingResponse(
         _chat_stream(request.content, request.session_id, token),

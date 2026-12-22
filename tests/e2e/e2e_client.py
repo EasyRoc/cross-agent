@@ -117,6 +117,35 @@ def main():
     r = c.get(BASE + "/api/me", headers={"Authorization": "Bearer bad-token"})
     check("无效 token 返回 401", r.status_code == 401, f"got {r.status_code}")
 
+    # ===== 2b. API 入口输入校验：用户名 strip/长度、任务分页钳制、聊天内容长度 =====
+    r = c.post(BASE + "/api/register", json={"username": "  spaced user  ", "password": "pass1234"})
+    check("注册带首尾空白的用户名成功（入库前剥离）", r.status_code == 200, r.text)
+    r = c.post(BASE + "/api/login", json={"username": "spaced user", "password": "pass1234"})
+    check("剥离后用户名可正常登录（缺陷行为下永久 401 锁死）",
+          r.status_code == 200 and r.json().get("token"), r.text)
+    r = c.post(BASE + "/api/register", json={"username": "u" * 31, "password": "pass1234"})
+    check("超长用户名返回 400",
+          r.status_code == 400 and "用户名过长" in r.json().get("detail", ""), r.text)
+    r = c.post(BASE + "/api/register", json={"username": "ok_name", "password": "pass1234",
+                                              "display_name": "d" * 51})
+    check("超长显示名返回 400",
+          r.status_code == 400 and "显示名过长" in r.json().get("detail", ""), r.text)
+    r = c.get(BASE + "/api/tasks?page=0&page_size=-1", headers={"Authorization": f"Bearer {token_a}"})
+    data = r.json()
+    check("分页参数钳制下限（page=0→1、page_size=-1→1，SQLite 负 LIMIT 全量语义被阻断）",
+          r.status_code == 200 and data.get("page") == 1 and data.get("page_size") == 1
+          and len(data.get("tasks", [])) <= 1, r.text[:200])
+    r = c.get(BASE + "/api/tasks?page_size=100000", headers={"Authorization": f"Bearer {token_a}"})
+    check("分页参数钳制上限（page_size=100000→100）",
+          r.status_code == 200 and r.json().get("page_size") == 100, r.text[:200])
+    r = c.post(BASE + "/api/chat", json={"content": "好" * 8001, "session_id": "e2e_len"},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("超长聊天内容返回 400（不进 prompt/历史/checkpoint）",
+          r.status_code == 400 and "消息过长" in r.json().get("detail", ""), r.text[:200])
+    r = c.post(BASE + "/api/chat", json={"content": "你好", "session_id": "s" * 65},
+               headers={"Authorization": f"Bearer {token_a}"})
+    check("超长 session_id 返回 400", r.status_code == 400, r.text[:200])
+
     # ===== 3. 普通对话（流式，走 429 退避重试路径） =====
     ev = sse_post("/api/chat", {"content": "你好", "session_id": "e2e_chat_1"}, token=token_a)
     tokens = texts_of(ev, "token")

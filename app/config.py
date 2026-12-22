@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # ==================== 质量审核 ====================
     max_quality_retries: int = 2  # 质量审核未通过时的最大自动重新采集次数
 
+    # ==================== 输入防护 ====================
+    chat_content_max_chars: int = 8000  # 单条聊天/分析输入的最大字符数（防超大 payload 进入 prompt/历史/checkpoint）
+
     # ==================== Ollama 本地模型（降级方案） ====================
     # 当阿里百炼额度不足时自动降级到本地 Ollama 模型
     ollama_base_url: str = "http://localhost:11434/v1"

@@ -139,14 +139,25 @@ def _check_and_record_register(ip: str):
 
 # ==================== 用户路由 ====================
 
+MAX_USERNAME_CHARS = 30       # 用户名长度上限（字符）
+MAX_DISPLAY_NAME_CHARS = 50   # 显示名长度上限（字符）
+
 
 @router.post("/register")
 async def register(request: Request, req: RegisterRequest):
     """用户注册（同 IP 有频率限制，防批量刷号）"""
     ip = _client_ip(request)
     _check_and_record_register(ip)  # 先限流后校验，错误响应不泄露限流前状态
-    if len(req.username) < 2:
+    # 用户名/显示名先剥离首尾空白：登录侧统一 strip 比对，不剥离会造成
+    # "带空白注册 → 永久无法登录"的锁死
+    username = req.username.strip()
+    display_name = req.display_name.strip()
+    if len(username) < 2:
         raise HTTPException(status_code=400, detail="用户名至少 2 个字符")
+    if len(username) > MAX_USERNAME_CHARS:
+        raise HTTPException(status_code=400, detail=f"用户名过长（最多 {MAX_USERNAME_CHARS} 字符）")
+    if len(display_name) > MAX_DISPLAY_NAME_CHARS:
+        raise HTTPException(status_code=400, detail=f"显示名过长（最多 {MAX_DISPLAY_NAME_CHARS} 字符）")
     if len(req.password) < 4:
         raise HTTPException(status_code=400, detail="密码至少 4 个字符")
     if len(req.password.encode("utf-8")) > MAX_PASSWORD_BYTES:
@@ -154,8 +165,8 @@ async def register(request: Request, req: RegisterRequest):
         # 被下方 except ValueError 误映射为 409（用户名冲突语义）
         raise HTTPException(status_code=400, detail=f"密码过长（最多 {MAX_PASSWORD_BYTES} 字节）")
     try:
-        user = await asyncio.to_thread(register_user, req.username, req.password, req.display_name)
-        logger.info("新用户注册: %s", req.username)
+        user = await asyncio.to_thread(register_user, username, req.password, display_name)
+        logger.info("新用户注册: %s", username)
         return {"message": "注册成功", "user": user}
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -199,8 +210,12 @@ async def get_memory(user: dict = Depends(require_user)):
 
 @router.get("/tasks")
 async def list_tasks(page: int = 1, page_size: int = 20, user: dict = Depends(require_user)):
-    """获取当前用户的任务列表（按创建时间倒序）"""
+    """获取当前用户的任务列表（按创建时间倒序；分页参数钳制在合法区间）"""
     manager = TaskManager()
+    # 钳制分页参数：page_size 负值会让 SQLite 把 LIMIT 视为"无上限"全量
+    # 返回，page<=0 产生负 OFFSET；回显钳制后的实际生效值
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
     offset = (page - 1) * page_size
     tasks = await asyncio.to_thread(
         manager.list_user_tasks, user["id"], limit=page_size, offset=offset
