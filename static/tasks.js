@@ -74,23 +74,47 @@ async function fetchTasks(page = 1) {
 // 任务分页状态（"加载更多"用）
 let taskPage = 1;
 let taskHasMore = false;
+// 渲染序号令牌：仅最新一次渲染允许写 DOM——轮询/task_status 事件与
+// "加载更多"并发时，迟到的旧响应直接丢弃，防交叠追加产生重复条目
+let taskRenderSeq = 0;
 
-async function renderTaskList(page = 1, append = false) {
+async function renderTaskList(page = 0, append = false) {
   const container = document.getElementById('taskListContent');
   if (!container) return;
-  taskPage = page;
+  // page=0（默认）为被动刷新（轮询/task_status/删除重试后）：重建已加载的
+  // 全部页（1..taskPage）——只重渲染当前页会清掉"加载更多"累积的内容，
+  // 重置到第 1 页则打回用户分页位置。显式传页码为单页渲染（append 时追加）
+  const passive = page === 0;
+  taskPage = passive ? taskPage : page;
+  const seq = ++taskRenderSeq;
 
   if (!isLoggedIn()) {
     container.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:13px;">请先<a href="/login" style="color:var(--primary);">登录</a>后查看任务</div>';
     return;
   }
 
-  const data = await fetchTasks(page);
-  const tasks = (data && data.tasks) || [];
-  taskHasMore = tasks.length >= 20;  // 与 page_size 一致，返回满页视为可能还有更多
+  let tasks = [];
+  if (passive) {
+    // 并发取回 1..taskPage 全部已加载页，按页序拼接后一次性重建
+    const results = await Promise.all(
+      Array.from({ length: taskPage }, (_, i) => fetchTasks(i + 1))
+    );
+    if (seq !== taskRenderSeq) return;  // 已有更新的渲染，丢弃本次结果
+    for (const d of results) tasks.push(...((d && d.tasks) || []));
+    taskHasMore = ((results[results.length - 1] || {}).tasks || []).length >= 20;
+  } else {
+    const data = await fetchTasks(page);
+    // 已有更新的渲染请求发起，本次为迟到响应：丢弃，不写 DOM
+    if (seq !== taskRenderSeq) return;
+    tasks = (data && data.tasks) || [];
+    taskHasMore = tasks.length >= 20;  // 与 page_size 一致，返回满页视为可能还有更多
+  }
 
-  if (tasks.length === 0 && page === 1) {
+  if (tasks.length === 0) {
+    if (passive) taskPage = 1;  // 任务已全部删空：重置分页位置
     container.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:13px;">暂无分析任务</div>';
+    const oldMore = document.getElementById('loadMoreTasks');
+    if (oldMore) oldMore.remove();
     return;
   }
 
@@ -165,7 +189,15 @@ async function renderTaskList(page = 1, append = false) {
       moreBtn.textContent = '加载更多';
       container.appendChild(moreBtn);
     }
-    moreBtn.onclick = () => renderTaskList(taskPage + 1, true);
+    moreBtn.onclick = async () => {
+      // 防连点：同一页并发追加会产生重复条目
+      moreBtn.disabled = true;
+      try {
+        await renderTaskList(taskPage + 1, true);
+      } finally {
+        moreBtn.disabled = false;
+      }
+    };
     moreBtn.style.display = 'block';
   } else if (moreBtn) {
     moreBtn.style.display = 'none';
@@ -281,7 +313,7 @@ function startTaskPolling(intervalMs = 5000) {
   stopTaskPolling();
   if (!isLoggedIn()) return;
   pollTimer = setInterval(() => {
-    renderTaskList(1);
+    renderTaskList();  // 被动刷新保留当前页（重置到第 1 页会清掉用户已加载的分页）
   }, intervalMs);
 }
 
@@ -298,7 +330,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopTaskPolling();
   } else if (isLoggedIn()) {
-    renderTaskList(1);
+    renderTaskList();  // 回前台：保留用户当前页
     startTaskPolling(8000);
   }
 });
