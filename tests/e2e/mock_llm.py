@@ -105,9 +105,33 @@ def answer_for(prompt: str, messages: list | None = None) -> str:
                 "issues": [{"severity": "medium", "description": "mock: 首轮不通过"}],
                 "missing_dimensions": [], "suggestions": ["mock 改进建议"],
             }, ensure_ascii=False)
+        if "审核畸形测试" in prompt and not state.get("malformed_review_done"):
+            # 审核畸形子分支：字段以失效形态返回——passed 为字符串 "false"
+            # （真值为真，缺陷行为下误判通过→采集仅 1 次）、score 为字符串
+            # （缺陷行为下日志 %d 抛异常被 except 吞掉绕过质量门）、issues/
+            # suggestions 为字符串（缺陷行为下 dict.get 对字符串项崩溃）。
+            # 重审放行正常通过，验证畸形形态被判不通过并触发重采集。
+            state["malformed_review_done"] = True
+            return json.dumps({
+                "passed": "false", "score": "55",
+                "issues": "mock: 字符串形态问题",
+                "suggestions": "mock: 字符串形态建议",
+                "missing_dimensions": None,
+            }, ensure_ascii=False)
         return json.dumps({"passed": True, "score": 88, "issues": [],
                            "missing_dimensions": [], "suggestions": []}, ensure_ascii=False)
     if "总编" in prompt:
+        if "概览畸形测试" in prompt:
+            # 概览畸形子分支：数组/对象/标量字段以失效形态返回——key_findings
+            # 为字符串（缺陷行为下前端 forEach 抛 TypeError 中断 SSE 流）、
+            # dimension_summaries 为 "维度: 结论" 列表（缺陷行为下逐字符渲染）、
+            # title/summary 为数字与 null，验证节点侧 schema 防御全部规范化
+            return json.dumps({
+                "title": 12345,
+                "summary": None,
+                "key_findings": "发现一：字符串形态,发现二：畸形输出",
+                "dimension_summaries": ["爆款: 字符串列表形态", "价格带: 100-400 元"],
+            }, ensure_ascii=False)
         return json.dumps({
             "title": "男式衬衫市场分析概览",
             "summary": "mock 概览摘要：市场平稳增长，价格带集中在 100-400 元。",

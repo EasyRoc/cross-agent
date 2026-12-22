@@ -422,6 +422,41 @@ def main():
     check("畸形参数下确认仍生成报告（主流程不中断）",
           any(e == "report_ready" for e, d in ev), str(ev)[-200:])
 
+    # ===== 18b. 概览畸形类型防御：数组/对象字段以字符串、标量形态返回不炸前端 =====
+    ev = sse_post("/api/chat",
+                  {"content": "概览畸形测试分析", "session_id": "e2e_a12"}, token=token_a)
+    ov_events = [d for e, d in ev if e == "overview"]
+    check("畸形概览仍返回 overview 事件", bool(ov_events), str(ev)[-200:])
+    ov = ov_events[0].get("data", {}) if ov_events else {}
+    check("概览 key_findings 字符串形态被规范化为数组（2 项）",
+          isinstance(ov.get("key_findings"), list) and len(ov.get("key_findings", [])) == 2,
+          str(ov))
+    check("概览 dimension_summaries 列表形态被规范化为字典（按 '维度: 结论' 解析）",
+          isinstance(ov.get("dimension_summaries"), dict)
+          and set(ov.get("dimension_summaries", {})) == {"爆款", "价格带"},
+          str(ov))
+    check("概览 title/summary 标量形态被规范化为字符串",
+          isinstance(ov.get("title"), str) and isinstance(ov.get("summary"), str), str(ov))
+    ev = sse_post("/api/chat/decide",
+                  {"session_id": "e2e_a12", "action": "confirm"}, token=token_a)
+    check("畸形概览确认仍生成报告（主流程不中断）",
+          any(e == "report_ready" for e, d in ev), str(ev)[-200:])
+
+    # ===== 18c. 审核畸形类型防御：passed 返回字符串 "false" 不得绕过质量门 =====
+    ev = sse_post("/api/chat",
+                  {"content": "审核畸形测试分析", "session_id": "e2e_a13"}, token=token_a)
+    statuses = texts_of(ev, "status")
+    collect_count = sum(1 for s in statuses if "已采集" in s)
+    check("审核 passed 字符串 \"false\" 被判不通过（触发重采集，采集>=2次）",
+          collect_count >= 2,
+          f"采集次数={collect_count}, statuses={statuses}")
+    check("畸形审核后分析正常到达概览",
+          any(e == "overview" for e, d in ev), str(ev)[-200:])
+    ev = sse_post("/api/chat/decide",
+                  {"session_id": "e2e_a13", "action": "confirm"}, token=token_a)
+    check("畸形审核流程确认仍生成报告",
+          any(e == "report_ready" for e, d in ev), str(ev)[-200:])
+
     # ===== 19. 落盘失败任务重试：源文件保留 → 任务列表一键恢复 =====
     # 用同名文件占住用户目录，使用户目录 mkdir 失败 → 报告落盘走优雅 failed
     # 分支（SSE 流正常收尾），源文件保留在 reports 根目录；解除阻塞后经

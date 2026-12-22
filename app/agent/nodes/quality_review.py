@@ -21,6 +21,54 @@ from app.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _normalize_review(review: dict) -> dict:
+    """审核结果的 schema 防御
+
+    LLM 偶发把布尔字段返回为字符串（passed="false" 真值为真 → 带病数据
+    误判通过、静默绕过质量门）、把分数返回为字符串（日志 %d 格式化抛
+    异常 → 被外层 except 吞掉后畸形 review 原样进入判定）、把 issues/
+    suggestions 返回为字符串（逐字符迭代且 dict.get 对字符串项崩溃，
+    同样被 except 吞掉绕过质量门）。在进入判定与日志前统一规范化类型；
+    对正常路径（bool/int/list 参数）幂等，就地修补保留附加键（如 forced）。
+    """
+    if not isinstance(review, dict):
+        review = {}
+
+    # passed：字符串按字面解析，其余非布尔值收敛为真值；缺省保持 True（fail-open，
+    # 与调用失败时的"默认通过"分支语义一致）
+    passed = review.get("passed", True)
+    if isinstance(passed, str):
+        review["passed"] = passed.strip().lower() not in ("false", "no", "0", "否")
+    elif not isinstance(passed, bool):
+        review["passed"] = bool(passed)
+
+    # score：可转整数的用之，否则回退默认分
+    score = review.get("score", 80)
+    if isinstance(score, bool):
+        score = 80
+    try:
+        review["score"] = int(score)
+    except (TypeError, ValueError):
+        review["score"] = 80
+
+    def _as_list(value) -> list:
+        if isinstance(value, str):
+            return [value] if value.strip() else []
+        return value if isinstance(value, list) else []
+
+    # issues：非 dict 项包装为标准结构（下游日志按 issue.get 消费）
+    issues = []
+    for item in _as_list(review.get("issues")):
+        if isinstance(item, dict):
+            issues.append(item)
+        elif str(item).strip():
+            issues.append({"severity": "info", "description": str(item).strip()})
+    review["issues"] = issues
+    review["suggestions"] = [str(v) for v in _as_list(review.get("suggestions")) if str(v).strip()]
+    review["missing_dimensions"] = [str(v) for v in _as_list(review.get("missing_dimensions")) if str(v).strip()]
+    return review
+
+
 async def quality_review_node(state: dict) -> dict:
     """质量审核
 
@@ -60,6 +108,7 @@ async def quality_review_node(state: dict) -> dict:
             messages=[{"role": "user", "content": prompt}],
             model=settings.intent_model,
         )
+        review = _normalize_review(review)
         passed = review.get("passed", True)
         score = review.get("score", 80)
         issues = review.get("issues", [])
