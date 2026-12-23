@@ -18,6 +18,7 @@ const STATE = {
   pendingDecision: null,   // 'confirm' | 'reject' | 'terminate'：决策请求已发出、未确认
   currentStreamMsg: null,
   currentAbort: null,      // 当前 SSE 请求的 AbortController（分析中终止用）
+  currentStreamKind: null, // 当前流类型 'chat' | 'decide'：流结束兜底按其分类复位（onStreamEnd）
   tokenBuffer: '',         // 流式 token 缓冲，rAF 节流后一次性写入
   scrollPinned: true,      // 用户是否停留在聊天底部（上滑查看历史时不强制滚底）
   overviewData: null,
@@ -94,6 +95,8 @@ async function sseFetch(url, body) {
   const token = getToken();
   let resp;
   STATE.currentAbort = new AbortController();
+  // 流类型标记：onStreamEnd 据此区分闲聊/分析流与决策流，异常断流时按类兜底
+  STATE.currentStreamKind = url.endsWith('/decide') ? 'decide' : 'chat';
   try {
     resp = await fetch(url, {
       method: 'POST',
@@ -411,6 +414,9 @@ function restoreDecisionCard() {
 }
 
 function onStreamEnd() {
+  const kind = STATE.currentStreamKind;
+  STATE.currentStreamKind = null;
+
   // terminate 决策：后端不产生流事件，流结束即视为终止完成
   if (STATE.pendingDecision === 'terminate') {
     // 本地 abort 中断流：与 terminated 事件同理，先刷缓冲再收尾流式消息
@@ -425,6 +431,37 @@ function onStreamEnd() {
     addMessage('分析已终止，可以输入新请求。', 'system');
     resetSidebar();
     setProcessing(false);
+    document.getElementById('inputBox').focus();
+    return;
+  }
+
+  // confirm/reject 决策流被"干净断流"（200 + EOF、零事件：服务重启/代理
+  // 空闲超时等）：onStreamEnd 是唯一收口，不兜底则决策按钮/反馈框/输入框
+  // 永久禁用（isProcessing 恒 true），只能刷新页面。恢复决策卡等待重试。
+  if (STATE.pendingDecision) {
+    addMessage('⚠ 连接中断，本次决策未完成，请在下方重试。', 'system');
+    restoreDecisionCard();
+    return;
+  }
+
+  // 决策已被后端接受（status 事件清掉 pendingDecision）但终局事件前断流：
+  // 服务端流被取消后任务会终态化为 terminated（chat.py 取消路径），前端
+  // 对齐 terminated 事件复位语义，避免输入框永久禁用。
+  // 正常路径不会误入此分支：所有终局事件（done/overview/report_ready/
+  // error/terminated）都会先复位 isProcessing，EOF 时已为 false。
+  if (kind === 'decide' && STATE.isProcessing) {
+    flushTokenBuffer();
+    if (STATE.currentStreamMsg) {
+      STATE.currentStreamMsg.classList.remove('streaming');
+      STATE.currentStreamMsg = null;
+    }
+    removeTyping();
+    hideStopButton();
+    resetSidebar();
+    setProcessing(false);
+    addMessage('⚠ 连接中断，处理未完成。可在任务列表查看结果，或重新发起分析。', 'system');
+    document.getElementById('inputBox').disabled = false;
+    document.getElementById('sendBtn').disabled = false;
     document.getElementById('inputBox').focus();
   }
 }
