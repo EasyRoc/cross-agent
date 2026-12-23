@@ -28,6 +28,7 @@ Supervisor 模式说明：
 - 质量审核不通过时自动回退重试
 """
 
+import asyncio
 from pathlib import Path
 
 from langgraph.graph import StateGraph, END
@@ -127,24 +128,31 @@ def create_graph() -> StateGraph:
 # ==================== 全局单例 ====================
 
 _analysis_graph = None
+# 初始化互斥：None 检查与赋值之间隔有 connect/setup/compile 多个 await，
+# 冷启动并发首调（如页面刷新的会话恢复与用户立即发言同时到达）会双双
+# 通过检查、各自建连接并编译图——后完成者覆盖全局，先建连接与
+# checkpointer 永久泄漏，且瞬时双 saver 写同一 checkpoint 库
+_graph_init_lock = asyncio.Lock()
 
 
 async def get_analysis_graph():
-    """获取编译后的 LangGraph 实例（单例）
+    """获取编译后的 LangGraph 实例（单例，双检锁保证恰好初始化一次）
 
     首次调用时创建 AsyncSqliteSaver 持久化 checkpointer 并编译图，
     会话状态（含 interrupt 等待决策）跨重启保留。必须在事件循环内调用。
     """
     global _analysis_graph
     if _analysis_graph is None:
-        import aiosqlite
-        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+        async with _graph_init_lock:
+            if _analysis_graph is None:
+                import aiosqlite
+                from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-        db_path = Path(settings.checkpoint_db_path)
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = await aiosqlite.connect(str(db_path))
-        checkpointer = AsyncSqliteSaver(conn)
-        await checkpointer.setup()
-        _analysis_graph = create_graph().compile(checkpointer=checkpointer)
-        logger.info("LangGraph 编译完成（checkpoint 持久化: %s）", db_path)
+                db_path = Path(settings.checkpoint_db_path)
+                db_path.parent.mkdir(parents=True, exist_ok=True)
+                conn = await aiosqlite.connect(str(db_path))
+                checkpointer = AsyncSqliteSaver(conn)
+                await checkpointer.setup()
+                _analysis_graph = create_graph().compile(checkpointer=checkpointer)
+                logger.info("LangGraph 编译完成（checkpoint 持久化: %s）", db_path)
     return _analysis_graph
