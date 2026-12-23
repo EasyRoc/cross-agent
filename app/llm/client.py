@@ -211,6 +211,15 @@ class LLMClient:
                 return
             except (RateLimitError, APIError) as e:
                 if not self._fallback and _is_quota_exhausted(e):
+                    # 已向调用方产出过内容时拒绝静默降级：续接 Ollama 会把
+                    # 两个模型的输出拼进同一条回复（语义断裂无标记），与
+                    # 下方限流分支的 yielded 守卫同理——如实报错交由上层
+                    # 以 error 事件收尾
+                    if yielded:
+                        logger.error(
+                            "阿里百炼流式额度不足且已输出部分内容 (%s)，拒绝降级拼接", e
+                        )
+                        raise
                     logger.warning("阿里百炼流式额度不足 (%s)，降级到本地 Ollama", e)
                     self._fallback = True
                     self._fallback_at = time.time()

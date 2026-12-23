@@ -166,12 +166,20 @@ async def _chat_stream(content: str, session_id: str, current_user: dict | None)
         logger.info("普通对话模式，流式回复")
         messages = await _remember(session_id, "user", content)
         full = ""
-        # 摘要记忆：窗口外早期内容以 system 消息形式延续进上下文
-        async for t in llm.chat_stream(
-            messages=_get_summary(session_id).apply(messages), temperature=0.7
-        ):
-            full += t
-            yield _sse("token", {"content": t})
+        try:
+            # 摘要记忆：窗口外早期内容以 system 消息形式延续进上下文
+            async for t in llm.chat_stream(
+                messages=_get_summary(session_id).apply(messages), temperature=0.7
+            ):
+                full += t
+                yield _sse("token", {"content": t})
+        except Exception as e:
+            # 流中途异常（限流重试耗尽/额度降级拒绝拼接/网络中断）：必须以
+            # error 事件收尾——SSE 直接断流会让前端 isProcessing 恒 true、
+            # 输入区锁死。部分内容不写回会话历史（与下方 graph 路径一致）
+            logger.error("普通对话流式失败: %s", e, exc_info=True)
+            yield _sse("error", {"content": "回复生成中断，请重试"})
+            return
         # 助手回复写回会话历史，下一轮对话可延续上下文
         await _remember(session_id, "assistant", full)
         yield _sse("done", {"intent": "normal_chat"})
