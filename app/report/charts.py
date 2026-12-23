@@ -17,6 +17,7 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+import threading
 
 import matplotlib
 
@@ -27,6 +28,12 @@ import matplotlib.pyplot as plt  # noqa: E402
 from app.logger import get_logger
 
 logger = get_logger(__name__)
+
+# pyplot 的 figure 注册表/rcParams 为进程级全局状态，而调用方经
+# asyncio.to_thread 在线程池执行——多用户并发分析时多线程竞用会导致
+# 串图、保存失败或 close 竞态崩溃。图表生成轻量（<=3 张小图），模块级
+# 锁整段串行化，代价可忽略。
+_CHART_LOCK = threading.Lock()
 
 # 中文字体优先级（macOS/Linux/Windows 常见字体；缺失时 matplotlib 回退默认字体，
 # 中文可能显示为方框但不影响生成流程）
@@ -114,6 +121,13 @@ def generate_charts(raw_data: list[dict], filename_stem: str, output_dir=None) -
 
     out_dir = Path(output_dir) if output_dir else Path(settings.report_output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # pyplot 全局状态非线程安全：整段生成在模块级锁内串行执行
+    with _CHART_LOCK:
+        return _generate_charts_locked(raw_data, filename_stem, out_dir)
+
+
+def _generate_charts_locked(raw_data: list[dict], filename_stem: str, out_dir: Path) -> list[str]:
+    """生成三张统计图表（调用方须持有 _CHART_LOCK）"""
     charts: list[str] = []
 
     # ---- 1. 价格带分布（柱状图）----

@@ -933,6 +933,35 @@ def main():
     check("并发守卫：仅生成一份报告文件（无双跑产物）",
           md_after - md_before == 1, f"md {md_before} -> {md_after}")
 
+    # ===== 30. 双用户并发分析：图表生成线程安全 + 多用户并发路径回归 =====
+    # pyplot 全局状态非线程安全而图表生成在 to_thread 中执行——两个用户
+    # 并发分析并并发确认时两次报告生成真实并发，是图表锁的覆盖路径。
+    # 用户 B 复用配额打满前已注册的 e2e_user_retry（第 22 节已打满注册
+    # 限流，此处再注册必然 429）；其历史任务均已终态，活跃名额空闲
+    r = c.post(BASE + "/api/login", json={"username": "e2e_user_retry", "password": "pass1234"})
+    token_b = r.json().get("token", "")
+    check("双用户并发：用户 B 登录（复用既有账号）", bool(token_b), r.text[:200])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(sse_post, "/api/chat",
+                         {"content": "并发用户A爆款分析", "session_id": "e2e_ca"}, token_a)
+        fb = pool.submit(sse_post, "/api/chat",
+                         {"content": "并发用户B趋势分析", "session_id": "e2e_cb"}, token_b)
+        ev_a, ev_b = fa.result(), fb.result()
+    check("双用户并发：用户 A 到达概览",
+          any(e == "overview" for e, d in ev_a), str(ev_a)[-200:])
+    check("双用户并发：用户 B 到达概览",
+          any(e == "overview" for e, d in ev_b), str(ev_b)[-200:])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(sse_post, "/api/chat/decide",
+                         {"session_id": "e2e_ca", "action": "confirm"}, token_a)
+        fb = pool.submit(sse_post, "/api/chat/decide",
+                         {"session_id": "e2e_cb", "action": "confirm"}, token_b)
+        ev_a, ev_b = fa.result(), fb.result()
+    ok_a = any(e == "report_ready" for e, d in ev_a)
+    ok_b = any(e == "report_ready" for e, d in ev_b)
+    check("双用户并发：并发确认各自出报告（A/B 均成功）", ok_a and ok_b,
+          f"A={str(ev_a)[-120:]} B={str(ev_b)[-120:]}")
+
     # ===== 汇总 =====
     failed = [n for n, ok in results if not ok]
     print(f"\n===== 结果：{len(results) - len(failed)}/{len(results)} 通过 =====")
