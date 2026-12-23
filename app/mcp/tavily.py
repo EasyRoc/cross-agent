@@ -199,6 +199,11 @@ class TavilyMCP(BaseMCP):
         # 映射为统一 ProductResult 格式（价格/tags 容错，脏数据不中断整批）
         products = []
         for item in items[:5]:
+            if not isinstance(item, dict):
+                # LLM 偶发在列表中混入非 dict 元素（如字符串）：跳过该元素，
+                # 其余商品正常映射——此处在 try 之外，不设防会中断整批
+                logger.warning("LLM 提取结果含非 dict 元素，已跳过: %r", item)
+                continue
             products.append(ProductResult(
                 platform="tavily",
                 name=item.get("name", ""),
@@ -260,6 +265,11 @@ class TavilyMCP(BaseMCP):
 
         products = []
         for item in items[:5]:
+            if not isinstance(item, dict):
+                # 与 search() 同款防御：兜底路径是数据源全空时的最后防线，
+                # 单个脏元素中断整批等于分析彻底无数据
+                logger.warning("LLM 兜底结果含非 dict 元素，已跳过: %r", item)
+                continue
             products.append(ProductResult(
                 platform="llm_fallback",
                 name=item.get("name", ""),
