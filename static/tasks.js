@@ -19,7 +19,18 @@ function getToken() {
 
 function getUser() {
   const raw = localStorage.getItem(USER_KEY);
-  return raw ? JSON.parse(raw) : null;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    // 仅接受对象形态：数字/字符串等非对象脏值同样按损坏处理
+    if (typeof parsed === 'object' && parsed !== null) return parsed;
+  } catch (_) { /* 落入下方自愈 */ }
+  // 脏数据（配额截断/扩展改写/历史 schema）自愈：清除坏键并按未登录
+  // 处理——裸 JSON.parse 抛错会炸断 DOMContentLoaded 初始化链（任务列表/
+  // 轮询/会话恢复全不执行）并打失 handle401 的跳转兜底
+  console.warn('[auth] agent_user 数据损坏，已清除');
+  localStorage.removeItem(USER_KEY);
+  return null;
 }
 
 function saveAuth(token, user) {
