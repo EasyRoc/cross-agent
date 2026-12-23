@@ -765,6 +765,13 @@ function showOverview(data) {
 
 // ==================== 侧边栏：报告下载 ====================
 
+function stripTokenFromUrl(url) {
+  // 剥除下载 URL 上的查询串（当前协议仅 ?token=<JWT> 一项）：token 只允许
+  // 存在于 fetch 的 Authorization header，杜绝其随 href 进入浏览器历史、
+  // 剪贴板与下载记录。服务端下载地址无其他查询参数，整体剥除安全
+  return url ? url.split('?')[0] : '';
+}
+
 function showReportPanel(data) {
   document.getElementById('overviewCard').style.display = 'none';
   document.getElementById('analysisProgress').style.display = 'none';
@@ -772,22 +779,25 @@ function showReportPanel(data) {
   card.style.display = 'block';
 
   // 记录下载地址（点击时走 blob 下载，token 走 Authorization header，不进浏览器历史）
+  // 后端下发的 URL 带 ?token=<JWT>（SSE 无法设置 header 的兜底）：仅 fetch
+  // 场景需要，任何写入 DOM href / 状态存储的点都必须先剥除——中键新标签
+  // 打开、右键复制链接都会把带 token 的 URL 交进浏览器历史/剪贴板
   STATE.reportUrls = {
-    md: data.markdown_url || '',
+    md: stripTokenFromUrl(data.markdown_url || ''),
     mdName: data.markdown_filename || 'report.md',
-    pdf: data.pdf_url || '',
+    pdf: stripTokenFromUrl(data.pdf_url || ''),
     pdfName: data.pdf_filename || 'report.pdf',
     // zip 打包地址由 md 地址派生（/download/md → /download/zip）
-    zip: (data.markdown_url || '').replace('/download/md', '/download/zip'),
+    zip: stripTokenFromUrl(data.markdown_url || '').replace('/download/md', '/download/zip'),
     zipName: (data.markdown_filename || 'report.md').replace(/\.md$/, '.zip'),
   };
   const mdBtn = document.getElementById('downloadMd');
-  mdBtn.href = data.markdown_url || '#';
+  mdBtn.href = STATE.reportUrls.md || '#';
   mdBtn.download = data.markdown_filename;
   const pdfBtn = document.getElementById('downloadPdf');
   if (data.pdf_url) {
     pdfBtn.style.display = '';
-    pdfBtn.href = data.pdf_url;
+    pdfBtn.href = STATE.reportUrls.pdf;
     pdfBtn.download = data.pdf_filename;
   } else {
     // PDF 生成失败时隐藏下载入口，避免给出死链接
