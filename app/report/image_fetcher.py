@@ -102,20 +102,25 @@ async def fetch_product_images(raw_data: list, output_dir: Path, stem: str) -> l
 
     import httpx  # openai SDK 依赖已引入，此处复用
 
-    async def _guarded_get(client: "httpx.AsyncClient", url: str):
-        """带 SSRF 复检的受限 GET：每一跳重定向重新校验目标地址后再请求。
+    async def _guarded_stream_get(client: "httpx.AsyncClient", url: str):
+        """带 SSRF 复检的受限流式 GET：返回未读的流式响应（调用方负责关闭）。
 
-        关闭客户端级自动重定向（follow_redirects=False），改由本函数手动
-        逐跳跟随（上限 MAX_REDIRECTS），确保被投毒的重定向目标同样过闸。
+        逐跳跟随重定向（上限 MAX_REDIRECTS），每一跳重新校验目标地址后再
+        请求；关闭客户端级自动重定向（follow_redirects=False），确保被投毒
+        的重定向目标同样过闸。中间跳响应立即 aclose，不读 body 不留句柄。
+        返回的响应体未读：调用方以 aiter_bytes 流式消费（大小上限在流式
+        路径上生效，防止超大响应先全量进内存），用毕必须 aclose。
         DNS 解析（getaddrinfo）为同步 I/O，经线程池执行不阻塞事件循环。
         """
         current = url
         for _ in range(MAX_REDIRECTS + 1):
             await asyncio.to_thread(_assert_public_http_url, current)
-            resp = await client.get(current, follow_redirects=False)
+            req = client.build_request("GET", current)
+            resp = await client.send(req, stream=True)
             if resp.status_code not in _REDIRECT_STATUSES:
                 return resp
             location = resp.headers.get("location")
+            await resp.aclose()  # 中间跳：拿到 Location 即关闭，不读 body
             if not location:
                 raise ValueError(f"重定向缺少 Location: {current!r}")
             current = urljoin(current, location)
@@ -123,22 +128,39 @@ async def fetch_product_images(raw_data: list, output_dir: Path, stem: str) -> l
 
     async def download_one(index: int, url: str, client: "httpx.AsyncClient") -> str | None:
         """下载单张图：成功返回文件名，任何失败只告警并返回 None"""
+        resp = None
         try:
-            resp = await _guarded_get(client, url)
+            resp = await _guarded_stream_get(client, url)
             ctype = resp.headers.get("content-type", "").split(";")[0].strip()
             if resp.status_code != 200 or not ctype.startswith("image/"):
                 raise ValueError(f"status={resp.status_code}, content-type={ctype!r}")
-            if len(resp.content) > MAX_IMAGE_BYTES:
-                raise ValueError(f"图片超过大小上限 {MAX_IMAGE_BYTES} 字节")
+            # 声明超限的提前中止：Content-Length 可信时省一次无效传输
+            declared = resp.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
+                raise ValueError(f"图片声明大小超过上限 {MAX_IMAGE_BYTES} 字节")
+            # 流式读取并逐块计数：累计超过上限立即中止，杜绝"先全量进内存
+            # 再校验"导致上限形同虚设（图片 URL 来自公网搜索结果，不可信）
+            chunks: list[bytes] = []
+            received = 0
+            async for chunk in resp.aiter_bytes():
+                received += len(chunk)
+                if received > MAX_IMAGE_BYTES:
+                    raise ValueError(f"图片超过大小上限 {MAX_IMAGE_BYTES} 字节")
+                chunks.append(chunk)
+            content = b"".join(chunks)
             ext = _EXT_BY_CONTENT_TYPE.get(ctype, ".png")
             name = f"{stem}_img_{index}{ext}"
             path = output_dir / name
             # 文件写入为同步 I/O，放入线程池
-            await asyncio.to_thread(path.write_bytes, resp.content)
+            await asyncio.to_thread(path.write_bytes, content)
             return name
         except Exception as e:
             logger.warning("商品图片下载失败（跳过）: %s, %s", url, e)
             return None
+        finally:
+            # 流式响应必须显式关闭：含超限中止/异常路径，防句柄与连接泄漏
+            if resp is not None:
+                await resp.aclose()
 
     async with httpx.AsyncClient(
         timeout=DOWNLOAD_TIMEOUT, follow_redirects=False
