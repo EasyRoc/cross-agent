@@ -866,7 +866,7 @@ def main():
     check("文件清理：删除后报告与配套图片零残留",
           not leftovers, f"leftovers={leftovers}")
 
-    # ===== 28. 匿名聊天限流 + decide/terminate 入参钳制 =====
+    # ===== 28. 匿名聊天限流 + chat/decide/terminate/session 入参钳制 =====
     # /api/chat 对匿名请求按 IP 固定窗口限频（CHAT_ANON_RATE_LIMIT，runner
     # 设 5）：先限流后校验——未超限的超长消息返回 400，超限后一律 429；
     # 认证用户同 IP 不受限。置于末节：套件前部匿名用量仅第 4 节 1 次。
@@ -903,6 +903,12 @@ def main():
                json={"session_id": "s" * 65, "action": "terminate"},
                headers={"Authorization": f"Bearer {token_a}"})
     check("terminate 钳制：超长 session_id 返回 400",
+          r.status_code == 400 and "会话标识过长" in r.json().get("detail", ""), r.text[:200])
+    # session 查询端点同规格：path 参数进 aget_state thread_id 与任务表查询，
+    # 钳制与三个兄弟端点对齐（置于鉴权前）
+    r = c.get(BASE + "/api/chat/session/" + "s" * 65,
+              headers={"Authorization": f"Bearer {token_a}"})
+    check("session 钳制：超长 session_id 返回 400",
           r.status_code == 400 and "会话标识过长" in r.json().get("detail", ""), r.text[:200])
 
     # ===== 29. 决策并发守卫：同一 interrupt 只允许一次 resume =====

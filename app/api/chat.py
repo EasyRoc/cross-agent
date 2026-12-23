@@ -766,6 +766,10 @@ async def get_session_state(session_id: str, raw_request: Request):
     - interrupted:      分析被中断（断连/服务重启），任务已终态化，可发起新请求
     - idle:             会话不存在或无进行中的分析
     """
+    # 与 chat/decide/terminate 同规格钳制（置于鉴权前，廉价拒绝）：该值
+    # 进入 aget_state 的 thread_id 与任务表等值查询，无界字符串不应到达
+    if len(session_id) > MAX_SESSION_ID_CHARS:
+        raise HTTPException(status_code=400, detail="会话标识过长")
     token = _resolve_token(raw_request)
     current_user = await asyncio.to_thread(get_user_by_token, token) if token else None
     if not current_user:
