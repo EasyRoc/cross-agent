@@ -307,9 +307,15 @@ function handleMessage(msg) {
       break;
 
     case 'task_status':
-      // 任务状态更新（仅当 task list 可见时刷新）
+      // 任务状态更新（仅当 task list 可见时刷新）。分析期间事件密集
+      // 到达（创建/running/进度…），尾沿去抖 300ms 合并为一次全页重建，
+      // 与 8 秒轮询叠加时不放大请求量
       if (document.getElementById('taskListCard').style.display !== 'none') {
-        renderTaskList();
+        if (_taskStatusRefreshTimer) clearTimeout(_taskStatusRefreshTimer);
+        _taskStatusRefreshTimer = setTimeout(() => {
+          _taskStatusRefreshTimer = null;
+          renderTaskList();
+        }, 300);
       }
       break;
 
@@ -836,6 +842,8 @@ function flushTokenBuffer() {
 
 // 流式 token 缓冲刷新：requestAnimationFrame 节流，一帧最多写一次 DOM
 let _tokenFlushScheduled = false;
+// task_status 事件去抖定时器：尾沿 300ms 合并密集事件为一次列表刷新
+let _taskStatusRefreshTimer = null;
 function scheduleTokenFlush() {
   if (_tokenFlushScheduled) return;
   _tokenFlushScheduled = true;
@@ -964,8 +972,11 @@ document.addEventListener('DOMContentLoaded', () => {
     window.updateUserUI();
   }
   if (getToken()) {
+    // updateUserUI 内部已按登录态触发任务列表渲染，此处不再重复调用
+    // （此前 update+显式渲染+tasks.js 初始化三重请求放大）；轮询启动
+    // 原在 tasks.js 初始化块中，随初始化收口一并迁移到这里
     document.getElementById('taskListCard').style.display = 'block';
-    if (window.renderTaskList) window.renderTaskList();
+    startTaskPolling(8000);
   }
 
   restoreSession();

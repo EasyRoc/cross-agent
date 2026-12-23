@@ -355,12 +355,6 @@ window.addEventListener('storage', (e) => {
 
 // ==================== 初始化 ====================
 
-document.addEventListener('DOMContentLoaded', () => {
-  updateUserUI();
-
-  // 如果首页有 taskListContent，启动轮询
-  if (document.getElementById('taskListContent')) {
-    renderTaskList();
-    startTaskPolling(8000);
-  }
-});
+// 初始化由 app.js 的 DOMContentLoaded 统一负责（updateUserUI 内部已按
+// 登录态渲染任务列表并启动轮询）——此处不再重复注册，否则登录态下
+// 页面加载会对 /api/tasks 发起三重请求
