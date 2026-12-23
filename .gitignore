@@ -1,5 +1,8 @@
 .env
 .venv/
+# 运行时数据目录：SQLite 库（auth/tasks/memory，含用户凭据哈希与记忆）由应用
+# 首次运行自举建库，严禁入库——公开仓库携带凭据材料属泄漏
+data/
 reports/
 venv/
 __pycache__/
