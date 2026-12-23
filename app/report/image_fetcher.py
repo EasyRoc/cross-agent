@@ -8,10 +8,16 @@
 设计约束：
 - best-effort：单图下载失败/超时/非图片内容只跳过该图，绝不影响报告生成
 - 上限保护：最多 6 张、单张 5MB，防止异常数据拖垮报告产出
+- SSRF 防护：仅允许 http(s) 且目标为公网地址——URL 校验 + 每一跳重定向
+  复检，内网/链路本地/保留/多播地址一律拒绝（拒绝按 best-effort 跳过）。
+  回环地址例外放行：本地开发与 e2e mock 的图片服务都在 127.0.0.1
 """
 
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 import asyncio
+import ipaddress
+import socket
 
 from app.logger import get_logger
 
@@ -20,6 +26,7 @@ logger = get_logger(__name__)
 MAX_IMAGES = 6                        # 报告最多嵌入的商品图片数
 MAX_IMAGE_BYTES = 5 * 1024 * 1024     # 单图大小上限
 DOWNLOAD_TIMEOUT = 10.0               # 单图下载超时（秒）
+MAX_REDIRECTS = 3                     # 单图重定向跳数上限（每跳均过 SSRF 校验）
 
 # content-type → 文件扩展名（未识别类型按 png 保存，主流渲染器按内容嗅探）
 _EXT_BY_CONTENT_TYPE = {
@@ -27,6 +34,34 @@ _EXT_BY_CONTENT_TYPE = {
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
 }
+
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+def _assert_public_http_url(url: str) -> None:
+    """SSRF 校验：仅 http(s) 且解析出的全部地址不属于非公网网段。
+
+    回环地址放行（本地开发与 e2e mock 依赖）；私有/链路本地/保留/多播/
+    未指定地址抛 ValueError（调用方按 best-effort 跳过该图）。域名解析
+    为同步 I/O，调用方须放入线程池执行。
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"非 http(s) 图片 URL: {url!r}")
+    try:
+        infos = socket.getaddrinfo(
+            parsed.hostname, parsed.port,
+            type=socket.SOCK_STREAM,
+        )
+    except socket.gaierror as e:
+        raise ValueError(f"图片域名解析失败: {parsed.hostname!r}, {e}")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_loopback:
+            continue  # 本地开发 / e2e mock
+        if ip.is_private or ip.is_link_local or ip.is_reserved \
+                or ip.is_multicast or ip.is_unspecified:
+            raise ValueError(f"图片 URL 指向非公网地址: {url!r} -> {ip}")
 
 
 def _extract_image_urls(raw_data: list) -> list[str]:
@@ -67,10 +102,29 @@ async def fetch_product_images(raw_data: list, output_dir: Path, stem: str) -> l
 
     import httpx  # openai SDK 依赖已引入，此处复用
 
+    async def _guarded_get(client: "httpx.AsyncClient", url: str):
+        """带 SSRF 复检的受限 GET：每一跳重定向重新校验目标地址后再请求。
+
+        关闭客户端级自动重定向（follow_redirects=False），改由本函数手动
+        逐跳跟随（上限 MAX_REDIRECTS），确保被投毒的重定向目标同样过闸。
+        DNS 解析（getaddrinfo）为同步 I/O，经线程池执行不阻塞事件循环。
+        """
+        current = url
+        for _ in range(MAX_REDIRECTS + 1):
+            await asyncio.to_thread(_assert_public_http_url, current)
+            resp = await client.get(current, follow_redirects=False)
+            if resp.status_code not in _REDIRECT_STATUSES:
+                return resp
+            location = resp.headers.get("location")
+            if not location:
+                raise ValueError(f"重定向缺少 Location: {current!r}")
+            current = urljoin(current, location)
+        raise ValueError(f"重定向跳数超过上限 {MAX_REDIRECTS}: {url!r}")
+
     async def download_one(index: int, url: str, client: "httpx.AsyncClient") -> str | None:
         """下载单张图：成功返回文件名，任何失败只告警并返回 None"""
         try:
-            resp = await client.get(url)
+            resp = await _guarded_get(client, url)
             ctype = resp.headers.get("content-type", "").split(";")[0].strip()
             if resp.status_code != 200 or not ctype.startswith("image/"):
                 raise ValueError(f"status={resp.status_code}, content-type={ctype!r}")
@@ -87,7 +141,7 @@ async def fetch_product_images(raw_data: list, output_dir: Path, stem: str) -> l
             return None
 
     async with httpx.AsyncClient(
-        timeout=DOWNLOAD_TIMEOUT, follow_redirects=True
+        timeout=DOWNLOAD_TIMEOUT, follow_redirects=False
     ) as client:
         # 并发下载共用一个连接池；结果按提交顺序排列，失败项为 None
         results = await asyncio.gather(
