@@ -12,6 +12,7 @@ API 端点：
     POST /api/chat/decide — 用户决策（SSE 流式响应）
 """
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -27,11 +28,32 @@ from app.logger import setup_logging, get_logger
 setup_logging()
 logger = get_logger(__name__)
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期：启动横幅与关闭日志（替代已弃用的 on_event 钩子）"""
+    # ---- 启动 ----
+    logger.info("=" * 50)
+    logger.info("商品分析 Agent 启动")
+    logger.info("配置文件: .env")
+    logger.info("LLM 模型: intent=%s, analysis=%s, report=%s",
+                settings.intent_model, settings.analysis_model, settings.report_model)
+    logger.info("Milvus: %s:%s", settings.milvus_host, settings.milvus_port)
+    logger.info("Tavily: %s", "已配置" if settings.tavily_api_key else "未配置（使用 LLM 兜底）")
+    logger.info("JWT 密钥: %s", "已配置" if settings.jwt_secret_key else "未配置（本次启动使用临时随机密钥，重启后登录态失效）")
+    logger.info("服务地址: http://%s:%s", settings.app_host, settings.app_port)
+    logger.info("=" * 50)
+    yield
+    # ---- 关闭 ----
+    logger.info("商品分析 Agent 关闭")
+
+
 # ===== 创建 FastAPI 应用 =====
 app = FastAPI(
     title="商品分析 Agent",
     description="多 Agent 商品分析系统 · LangGraph Supervisor · 多渠道数据采集 · 多维度分析",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 # ===== 挂载路由 =====
@@ -67,24 +89,3 @@ async def root():
         return FileResponse(str(index_path))
     logger.warning("前端页面不存在")
     return {"message": "商品分析 Agent API 已启动", "docs": "/docs"}
-
-
-@app.on_event("startup")
-async def startup():
-    """应用启动时的初始化"""
-    logger.info("=" * 50)
-    logger.info("商品分析 Agent 启动")
-    logger.info("配置文件: .env")
-    logger.info("LLM 模型: intent=%s, analysis=%s, report=%s",
-                 settings.intent_model, settings.analysis_model, settings.report_model)
-    logger.info("Milvus: %s:%s", settings.milvus_host, settings.milvus_port)
-    logger.info("Tavily: %s", "已配置" if settings.tavily_api_key else "未配置（使用 LLM 兜底）")
-    logger.info("JWT 密钥: %s", "已配置" if settings.jwt_secret_key else "未配置（本次启动使用临时随机密钥，重启后登录态失效）")
-    logger.info("服务地址: http://%s:%s", settings.app_host, settings.app_port)
-    logger.info("=" * 50)
-
-
-@app.on_event("shutdown")
-async def shutdown():
-    """应用关闭时的清理"""
-    logger.info("商品分析 Agent 关闭")
