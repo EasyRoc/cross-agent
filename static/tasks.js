@@ -315,9 +315,33 @@ function updateUserUI() {
   }
 }
 
+// 登出兜底清理：中止在途 SSE 流并清空聊天区。两条不跳转的登出路径
+// （本页退出/多标签 storage 同步）共用——不中止则幽灵 UI 在登出后继续
+// 消费前用户的流事件；不清空则前用户对话残留 DOM，与下个会话混排。
+// abort 触发的 onStreamEnd 在微任务运行，届时登出方已完成 STATE 复位、
+// 各分支均为静默 no-op，不会在登出后的页面弹提示或写消息；服务端按
+// 既有断连取消语义终态化任务（与关标签页/终止按钮一致）。
+function resetChatShell() {
+  if (typeof STATE !== 'undefined') {
+    if (STATE.currentAbort) {
+      STATE.currentAbort.abort();
+      STATE.currentAbort = null;
+    }
+    STATE.currentStreamMsg = null;  // flushTokenBuffer 有 null 守卫
+  }
+  const chat = document.getElementById('chatContainer');
+  if (chat) {
+    // 只删动态消息节点，保留 welcome 引导（容器内嵌节点）
+    chat.querySelectorAll('.message').forEach(m => m.remove());
+    const w = document.getElementById('welcome');
+    if (w) w.style.display = '';
+  }
+}
+
 function doLogout() {
   // 完整清理：停轮询、清凭据与会话、复位侧边栏与输入区
   stopTaskPolling();
+  resetChatShell();
   clearAuth();
   sessionStorage.removeItem('agent_session_id');
   if (typeof resetSidebar === 'function') resetSidebar();
@@ -371,6 +395,7 @@ window.addEventListener('storage', (e) => {
   if (!e.newValue) {
     // 其他标签页已登出：本页同步登出态
     stopTaskPolling();
+    resetChatShell();
     if (typeof resetSidebar === 'function') resetSidebar();
     const input = document.getElementById('inputBox');
     if (input) input.disabled = false;
