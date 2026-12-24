@@ -17,7 +17,7 @@ import re
 from app.llm.client import get_llm_client
 from app.config import settings
 from app.agent.prompts import INTENT_PROMPT, PARAMS_EXTRACT_PROMPT
-from app.models.enums import Platform, Dimension, ALL_DIMENSIONS
+from app.models.enums import Platform, ALL_DIMENSIONS
 from app.logger import get_logger
 
 logger = get_logger(__name__)

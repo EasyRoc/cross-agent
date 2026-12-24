@@ -9,7 +9,6 @@
 采集到的数据去重后存入 AgentState.raw_data。
 """
 
-import json
 from app.mcp.factory import get_mcp_factory
 from app.rag.hybrid_search import HybridSearch
 from app.logger import get_logger
