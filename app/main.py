@@ -17,6 +17,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from starlette.datastructures import MutableHeaders
 
 from app.api.chat import router as chat_router
 from app.api.user_api import router as user_router
@@ -55,6 +56,49 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+# ===== 安全响应头中间件（纯 ASGI 实现） =====
+# 不用 BaseHTTPMiddleware：它会把响应体包成新的可迭代对象、逐块经过
+# 代理层处理，对 SSE 流式端点有缓冲/断流风险；纯 ASGI 包装只拦
+# http.response.start 消息补头，其余消息原样透传，对流式与文件下载零影响。
+# 全应用此前无任何安全响应头：登录页含密码表单可被恶意站 iframe 嵌套
+# 点击劫持；报告/图片下载无 nosniff 时受 MIME 嗅探；Referrer 未显式收紧。
+_SECURITY_HEADERS = (
+    # 禁止被 iframe 嵌套（防点击劫持）
+    ("X-Frame-Options", "DENY"),
+    # 禁 MIME 嗅探：报告/图片按声明类型处理，同源受控内容不被嗅探成可执行类型
+    ("X-Content-Type-Options", "nosniff"),
+    # 跨源仅送 origin（配合"凭据不进 URL"的既有加固，防御纵深）
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+)
+
+
+class SecurityHeadersMiddleware:
+    """为所有 HTTP 响应补齐标准安全响应头
+
+    setdefault 语义：后端已显式设置的同名头不被覆盖（幂等）。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(raw=message.setdefault("headers", []))
+                for name, value in _SECURITY_HEADERS:
+                    headers.setdefault(name, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+logger.info("安全响应头中间件已注册（X-Frame-Options / X-Content-Type-Options / Referrer-Policy）")
 
 # ===== 挂载路由 =====
 app.include_router(chat_router)

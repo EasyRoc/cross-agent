@@ -84,6 +84,18 @@ def main():
     # ===== 1. 健康检查 =====
     r = c.get(BASE + "/health")
     check("健康检查 /health", r.status_code == 200 and r.json().get("status") == "ok")
+    # 安全响应头中间件（main.py SecurityHeadersMiddleware）：所有 HTTP 响应
+    # 三头齐全——JSON API 与静态文件两条响应路径各验一次
+    sec = {"x-frame-options": "deny", "x-content-type-options": "nosniff",
+           "referrer-policy": "strict-origin-when-cross-origin"}
+    check("JSON 响应安全头三件套",
+          all(r.headers.get(k, "").lower() == v for k, v in sec.items()),
+          str(dict(r.headers)))
+    r_page = c.get(BASE + "/login")
+    check("页面响应安全头三件套",
+          r_page.status_code == 200 and all(
+              r_page.headers.get(k, "").lower() == v for k, v in sec.items()),
+          str(dict(r_page.headers)))
 
     # ===== 2. 注册 / 登录 / 鉴权 =====
     r = c.post(BASE + "/api/register",

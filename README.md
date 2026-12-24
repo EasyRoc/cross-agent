@@ -190,6 +190,8 @@ APP_PORT=8000
 | `/api/tasks/{id}/download/md` · `/pdf` · `/zip` | GET | 报告下载 / 打包下载 md+图表+商品图+PDF（凭据仅接受 `Authorization: Bearer` header；曾支持的 `?token=` 查询参数已拆除，URL 不再携带/接受凭据） |
 | `/api/tasks/{id}/retry` | POST | 重试落盘失败的任务：源文件重新提交进用户目录并转已完成（需鉴权；仅"failed 且已记录源路径"的任务可重试） |
 
+全局安全响应头（纯 ASGI 中间件，覆盖页面 / API / 静态文件 / SSE / 下载全部响应，已显式设置的同名头不覆盖）：`X-Frame-Options: DENY`（防点击劫持）、`X-Content-Type-Options: nosniff`（防 MIME 嗅探）、`Referrer-Policy: strict-origin-when-cross-origin`（跨源仅送 origin）。
+
 请求体示例：
 
 ```json
