@@ -131,15 +131,6 @@ class TaskManager:
     def _conn(self) -> sqlite3.Connection:
         return _get_shared_conn(self.db_path)
 
-    def has_running_task(self, user_id: str) -> bool:
-        """检查用户是否有正在运行或等待中的任务"""
-        with _conn_lock:
-            row = self._conn().execute(
-                "SELECT id FROM tasks WHERE user_id=? AND status IN ('pending', 'running')",
-                (user_id,),
-            ).fetchone()
-            return row is not None
-
     def get_active_task(self, user_id: str) -> dict | None:
         """获取用户当前唯一的活跃任务（pending/running，唯一索引保证至多一条）"""
         with _conn_lock:
