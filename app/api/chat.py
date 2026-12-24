@@ -895,7 +895,10 @@ async def _update_task_progress(task_id: str | None, step: str):
         return
     try:
         await asyncio.to_thread(
-            TaskManager().update_task, task_id, progress=f'{{"step": "{step}"}}'
+            # json.dumps 按语义正确构造（f-string 拼接不转义，step 含引号
+            # 即写出非法 JSON，前端渲染循环裸 parse 会炸掉整次列表渲染）
+            TaskManager().update_task, task_id,
+            progress=json.dumps({"step": step}, ensure_ascii=False),
         )
     except Exception as e:
         logger.warning("更新任务进度失败: %s", e)

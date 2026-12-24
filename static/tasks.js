@@ -89,6 +89,24 @@ let taskHasMore = false;
 // "加载更多"并发时，迟到的旧响应直接丢弃，防交叠追加产生重复条目
 let taskRenderSeq = 0;
 
+// 进度文本容错解析：DB 契约为 JSON（{"step": "..."}），但渲染循环里裸
+// parse 遇到单行脏数据会炸掉整次列表渲染（轮询下每 5-8s 反复失败）。
+// 解析成功且形状正确才采用 step；非 JSON 按纯文本展示（与 SSE
+// task_status 事件的同字段纯文本语义对齐，escapeHtml 已兜 XSS）；
+// 是 JSON 但形状不对（如 "null"/数字）返回空串。
+function parseProgressText(raw) {
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && typeof parsed.step === 'string') {
+      return parsed.step;
+    }
+    return '';
+  } catch (_) {
+    return raw;
+  }
+}
+
 async function renderTaskList(page = 0, append = false) {
   const container = document.getElementById('taskListContent');
   if (!container) return;
@@ -141,7 +159,7 @@ async function renderTaskList(page = 0, append = false) {
   let html = '';
   for (const t of tasks) {
     const statusLabel = STATUS_LABELS[t.status] || `📋 ${t.status}`;
-    const progressText = t.progress ? (JSON.parse(t.progress).step || '') : '';
+    const progressText = parseProgressText(t.progress);
     const time = t.created_at ? new Date(t.created_at + 'Z').toLocaleString('zh-CN') : '';
 
     html += `<div style="padding:10px 12px;margin-bottom:6px;background:var(--bg);border-radius:8px;border:1px solid var(--border);font-size:13px;">
