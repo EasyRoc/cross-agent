@@ -53,13 +53,15 @@ class LoginRequest(BaseModel):
 # ==================== 鉴权依赖 ====================
 
 
-async def require_user(authorization: str = Header(""), token: str = "") -> dict:
-    """从 Authorization header 或 token 查询参数解析 JWT，返回用户信息"""
-    token_value = token
-    if authorization.startswith("Bearer "):
-        token_value = authorization[7:]
-    if not token_value:
+async def require_user(authorization: str = Header("")) -> dict:
+    """只从 Authorization header 解析 JWT，返回用户信息。
+
+    曾经的 ?token= 查询参数兜底已按计划拆除（URL 携带凭据会落访问日志/
+    浏览器历史/referrer），前端自下载改 blob+header 起即不再使用该通道。
+    """
+    if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="缺少认证信息")
+    token_value = authorization[7:]
     # SQLite 查询为同步 I/O，放入线程池避免阻塞事件循环
     user = await asyncio.to_thread(get_user_by_token, token_value)
     if not user:
@@ -288,7 +290,7 @@ async def delete_task(task_id: str, user: dict = Depends(require_user)):
 
 @router.get("/tasks/{task_id}/download/{fmt}")
 async def download_report(task_id: str, fmt: str, token: str = Query(""), user: dict = Depends(require_user)):
-    """下载任务报告文件（md / pdf / zip 打包），支持 Authorization header 或 ?token= 查询参数"""
+    """下载任务报告文件（md / pdf / zip 打包），凭据仅接受 Authorization header"""
     manager = TaskManager()
     task = await asyncio.to_thread(manager.get_task, task_id)
     if not task:

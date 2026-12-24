@@ -766,9 +766,10 @@ function showOverview(data) {
 // ==================== 侧边栏：报告下载 ====================
 
 function stripTokenFromUrl(url) {
-  // 剥除下载 URL 上的查询串（当前协议仅 ?token=<JWT> 一项）：token 只允许
-  // 存在于 fetch 的 Authorization header，杜绝其随 href 进入浏览器历史、
-  // 剪贴板与下载记录。服务端下载地址无其他查询参数，整体剥除安全
+  // 剥除下载 URL 上的查询串（纵深防御）：token 只允许存在于 fetch 的
+  // Authorization header，杜绝其随 href 进入浏览器历史、剪贴板与下载
+  // 记录。服务端已不再下发带 token 的 URL（历史协议曾有 ?token=<JWT>），
+  // 此剥除对旧后端/异常路径仍兜底；下载地址无其他查询参数，整体剥除安全
   return url ? url.split('?')[0] : '';
 }
 
@@ -779,9 +780,9 @@ function showReportPanel(data) {
   card.style.display = 'block';
 
   // 记录下载地址（点击时走 blob 下载，token 走 Authorization header，不进浏览器历史）
-  // 后端下发的 URL 带 ?token=<JWT>（SSE 无法设置 header 的兜底）：仅 fetch
-  // 场景需要，任何写入 DOM href / 状态存储的点都必须先剥除——中键新标签
-  // 打开、右键复制链接都会把带 token 的 URL 交进浏览器历史/剪贴板
+  // 服务端下发的 URL 已无查询串；此处仍统一剥除作为纵深防御——任何写入
+  // DOM href / 状态存储的点都不应携带凭据（中键新标签打开、右键复制链
+  // 接都会把带 token 的 URL 交进浏览器历史/剪贴板）
   STATE.reportUrls = {
     md: stripTokenFromUrl(data.markdown_url || ''),
     mdName: data.markdown_filename || 'report.md',

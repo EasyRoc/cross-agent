@@ -183,7 +183,7 @@ APP_PORT=8000
 | `/api/skills/{id}` | PUT · DELETE | 更新 / 删除 SKILL（需鉴权）；分析时经 LLM 意图识别按名称命中，预设平台/维度/时间覆盖参数，附加指令注入分析 Prompt。预置 SKILL 删除后进程重启会自动恢复 |
 | `/api/tasks` · `/api/tasks/{id}` | GET | 任务列表 / 详情（需鉴权） |
 | `/api/tasks/{id}` | DELETE | 删除任务（需鉴权；仅终态任务可删——pending/running 返回 409，进行中任务先经 `/api/chat/terminate` 终止，防孤儿报告文件与并发图）；删除成功后同步清理该任务的报告 md/pdf 与配套图表、商品图（best-effort，仅限报告输出目录内） |
-| `/api/tasks/{id}/download/md` · `/pdf` · `/zip` | GET | 报告下载 / 打包下载 md+图表+商品图+PDF（需鉴权，支持 `?token=` 参数） |
+| `/api/tasks/{id}/download/md` · `/pdf` · `/zip` | GET | 报告下载 / 打包下载 md+图表+商品图+PDF（凭据仅接受 `Authorization: Bearer` header；曾支持的 `?token=` 查询参数已拆除，URL 不再携带/接受凭据） |
 | `/api/tasks/{id}/retry` | POST | 重试落盘失败的任务：源文件重新提交进用户目录并转已完成（需鉴权；仅"failed 且已记录源路径"的任务可重试） |
 
 请求体示例：

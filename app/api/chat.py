@@ -79,10 +79,12 @@ def _sse(event: str, data: dict) -> str:
 
 
 def _resolve_token(request: Request) -> str:
+    """只从 Authorization header 解析 JWT（URL 携带凭据的通道已按计划拆除：
+    查询串里的 JWT 会落访问日志/浏览器历史/referrer）"""
     auth = request.headers.get("authorization", "")
     if auth.startswith("Bearer "):
         return auth[7:]
-    return request.query_params.get("token", "")
+    return ""
 
 
 # ==================== 会话记忆 ====================
@@ -394,7 +396,6 @@ async def _decide_stream_locked(session_id: str, action: str, feedback: str, tok
 
     state_values = snapshot.values
     current_task_id = state_values.get("task_id")
-    download_token_prefix = f"?token={token}" if token else ""
 
     # 决策：terminate 直接设状态不回流
     if action == "terminate":
@@ -534,12 +535,12 @@ async def _decide_stream_locked(session_id: str, action: str, feedback: str, tok
 
                     saw_terminal = True
                     report_payload = {
-                        "markdown_url": f"/api/tasks/{current_task_id}/download/md{download_token_prefix}",
+                        "markdown_url": f"/api/tasks/{current_task_id}/download/md",
                         "markdown_filename": md_user_path.name,
                     }
                     if pdf_user_path:
                         report_payload.update({
-                            "pdf_url": f"/api/tasks/{current_task_id}/download/pdf{download_token_prefix}",
+                            "pdf_url": f"/api/tasks/{current_task_id}/download/pdf",
                             "pdf_filename": pdf_user_path.name,
                         })
                     yield _sse("report_ready", report_payload)

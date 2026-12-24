@@ -220,6 +220,9 @@ def main():
     check("确认后返回 report_ready", bool(report_events), str(ev))
     rp = report_events[0] if report_events else {}
     check("report_ready 含 markdown_url", bool(rp.get("markdown_url")), str(rp))
+    # 下载 URL 不再携带凭据（?token= 链路已拆除）：SSE 下发的地址必须零查询串
+    check("report_ready URL 零查询串（凭据不进 URL）",
+          "?" not in (rp.get("markdown_url") or ""), str(rp))
     check("report_ready 无 pdf_url（PDF 不可用时不给死链）", "pdf_url" not in rp, str(rp))
     check("report_ready 文件名为 .md", rp.get("markdown_filename", "").endswith(".md"), str(rp))
     # 文件名含 6 位随机段：同秒确认同名商品不再互相覆盖（uuid 后缀防碰撞）
@@ -254,7 +257,9 @@ def main():
           any(e == "error" and "等待决策" in d.get("content", "") for e, d in ev), str(ev))
 
     # ===== 9. 报告下载（md 可用、路径穿越被拒） =====
-    r = c.get(BASE + rp.get("markdown_url", "/api/tasks/x/download/md"))
+    # 下载 URL 已不带凭据（?token= 链路拆除），客户端一律走 header
+    r = c.get(BASE + rp.get("markdown_url", "/api/tasks/x/download/md"),
+              headers={"Authorization": f"Bearer {token_a}"})
     check("Markdown 报告可下载且内容正确",
           r.status_code == 200 and r.text.startswith("# 男式衬衫"),
           f"status={r.status_code}, head={r.text[:80]!r}")
@@ -276,7 +281,7 @@ def main():
 
     # ===== 9.6 报告打包下载：zip 内含 md + 图表（PDF 未安装时为空） =====
     zip_url = rp.get("markdown_url", "").replace("/download/md", "/download/zip")
-    r = c.get(BASE + zip_url)
+    r = c.get(BASE + zip_url, headers={"Authorization": f"Bearer {token_a}"})
     zip_ok = r.status_code == 200 and r.content[:2] == b"PK"
     check("报告打包下载返回 200 且为合法 zip", zip_ok,
           f"status={r.status_code}, magic={r.content[:2]!r}")
@@ -295,6 +300,11 @@ def main():
 
     r = c.get(BASE + f"/api/tasks/{task_id}/download/md?token=bad-token")
     check("任务下载拒绝无效 token", r.status_code == 401, f"got {r.status_code}")
+    # ?token= 查询参数兜底已拆除：即使 token 有效，经 URL 传凭据也一律 401
+    # （凭据只允许 Authorization header，杜绝落访问日志/历史/referrer）
+    r = c.get(BASE + "/api/me", params={"token": token_b})
+    check("有效 token 经 URL 传递也拒绝（query 兜底已拆除）",
+          r.status_code == 401, f"got {r.status_code}")
     r = c.get(BASE + f"/api/tasks/{task_id}/download/md",
               headers={"Authorization": f"Bearer {token_b}"})
     check("任务下载拒绝越权用户", r.status_code == 403, f"got {r.status_code}")
@@ -751,13 +761,15 @@ def main():
                   {"session_id": "e2e_a11", "action": "confirm"}, token=token_a)
     rp9 = next((d for e, d in ev if e == "report_ready"), {})
     check("商品图分析确认后生成报告", bool(rp9.get("markdown_url")), str(ev)[-200:])
-    r = c.get(BASE + rp9.get("markdown_url", ""))
+    r = c.get(BASE + rp9.get("markdown_url", ""),
+              headers={"Authorization": f"Bearer {token_a}"})
     md9 = r.text if r.status_code == 200 else ""
     img_refs = re.findall(r"!\[[^\]]*\]\(([^)]+_img_[^)]+\.(?:png|jpg|webp))\)", md9)
     check("报告含商品图片展示小节且引用 >=1 张图",
           "商品图片展示" in md9 and len(img_refs) >= 1,
           f"status={r.status_code}, refs={img_refs}")
-    r = c.get(BASE + rp9.get("markdown_url", "").replace("/download/md", "/download/zip"))
+    r = c.get(BASE + rp9.get("markdown_url", "").replace("/download/md", "/download/zip"),
+              headers={"Authorization": f"Bearer {token_a}"})
     img_in_zip = []
     if r.status_code == 200 and r.content[:2] == b"PK":
         img_in_zip = [n for n in _zipfile.ZipFile(_io.BytesIO(r.content)).namelist()
