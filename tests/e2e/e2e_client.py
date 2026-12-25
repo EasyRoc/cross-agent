@@ -97,6 +97,13 @@ def main():
           r_page.status_code == 200 and all(
               r_page.headers.get(k, "").lower() == v for k, v in sec.items()),
           str(dict(r_page.headers)))
+    # HTML 页面 no-cache：升级后浏览器强制重验证，不用旧 HTML 搭新静态资源
+    r_root = c.get(BASE + "/")
+    check("HTML 页面禁缓存头",
+          r_root.status_code == 200
+          and r_root.headers.get("cache-control", "").lower() == "no-cache"
+          and r_page.headers.get("cache-control", "").lower() == "no-cache",
+          f"root={r_root.headers.get('cache-control')!r} login={r_page.headers.get('cache-control')!r}")
 
     # ===== 2. 注册 / 登录 / 鉴权 =====
     r = c.post(BASE + "/api/register",

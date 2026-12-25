@@ -123,19 +123,23 @@ else:
 
 @app.get("/login")
 async def login_page():
-    """登录页面"""
+    """登录页面
+
+    HTML 页面带 no-cache：浏览器每次重验证（ETag 304 省流量），
+    升级后不会用旧 HTML 搭配新 JS/CSS 造成前后端不匹配。
+    """
     login_path = static_dir / "login.html"
     if login_path.exists():
-        return FileResponse(str(login_path))
+        return FileResponse(str(login_path), headers={"Cache-Control": "no-cache"})
     return {"message": "登录页面不存在"}
 
 
 @app.get("/")
 async def root():
-    """根路径：返回前端页面"""
+    """根路径：返回前端页面（no-cache 语义同 /login）"""
     index_path = static_dir / "index.html"
     if index_path.exists():
         logger.debug("返回前端页面")
-        return FileResponse(str(index_path))
+        return FileResponse(str(index_path), headers={"Cache-Control": "no-cache"})
     logger.warning("前端页面不存在")
     return {"message": "商品分析 Agent API 已启动", "docs": "/docs"}
