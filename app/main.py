@@ -70,6 +70,12 @@ _SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     # 跨源仅送 origin（配合"凭据不进 URL"的既有加固，防御纵深）
     ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    # CSP 只取不约束资源加载的三条非破坏性指令：frame-ancestors 是
+    # X-Frame-Options 的现代替代（双保险为标准做法）；base-uri 阻断
+    # <base> 注入重定向相对 URL；form-action 阻断表单外发（登录/注册
+    # 均同源提交不受影响）。default-src/script-src 需内联脚本 nonce 化
+    # 改造，未设——前端不受任何加载限制，行为零变化
+    ("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
 )
 
 
