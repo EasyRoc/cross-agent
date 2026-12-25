@@ -10,8 +10,8 @@
 - llm:   阿里百炼 LLM 客户端
 - mcp:   多平台数据采集（含 Tavily 网络检索）
 - rag:   Milvus 向量检索
-- memory: 短期/摘要记忆
+- memory: 短期/摘要/长期记忆
 - models: 数据模型和枚举
 - report: 报告生成（Markdown/PDF）
-- api:    FastAPI WebSocket 端点
+- api:    FastAPI SSE 流式与 REST 端点
 """
